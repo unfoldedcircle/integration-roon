@@ -6,6 +6,12 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 14
+    ignore:
+      # TypeScript 7 is blocked until typescript-eslint supports it (peer: typescript < 6.1)
+      - dependency-name: "typescript"
+        versions: [ ">=7" ]
+      - dependency-name: "@types/node"
+        versions: [ ">=23" ]
 
   - package-ecosystem: "github-actions"
     directory: "/"
