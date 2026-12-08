@@ -1,6 +1,6 @@
 import test from "ava";
 import * as uc from "@unfoldedcircle/integration-api";
-import { RoonMediaPlayer, type RoonDriver } from "../src/media-player.js";
+import { displayTitle, optionalText, RoonMediaPlayer, truncate, type RoonDriver } from "../src/media-player.js";
 import type { BrowseService } from "../src/roon-browse.js";
 import type { Item, RoonApiBrowseLoadResponse, RoonApiBrowseResponse } from "node-roon-api-browse";
 
@@ -72,17 +72,17 @@ test("browse (item_key mode): handles empty and whitespace titles on header and 
   t.true(res instanceof uc.BrowseResult);
   const browseResult = res as uc.BrowseResult;
 
-  t.is(browseResult.media?.title, "Untitled");
+  t.is(browseResult.media?.title, "-");
   t.is(browseResult.media?.items?.length, 3);
 
   const [emptyList, whitespaceAction, validList] = browseResult.media!.items!;
 
-  t.is(emptyList?.title, "Untitled");
+  t.is(emptyList?.title, "-");
   t.is(emptyList?.media_id, "123:1");
   t.is(emptyList?.can_play, true);
   t.is(emptyList?.can_browse, true);
 
-  t.is(whitespaceAction?.title, "Untitled");
+  t.is(whitespaceAction?.title, "-");
   t.is(whitespaceAction?.media_id, "123:2");
   t.is(whitespaceAction?.can_play, true);
   t.is(whitespaceAction?.can_browse, false);
@@ -144,11 +144,11 @@ test("browse (path mode at root and subpath): marks empty and whitespace titles 
   t.true(rootRes instanceof uc.BrowseResult);
   const rootItems = (rootRes as uc.BrowseResult).media!.items!;
 
-  t.is(rootItems[0]?.title, "Untitled");
+  t.is(rootItems[0]?.title, "-");
   t.is(rootItems[0]?.can_play, false);
   t.is(rootItems[0]?.can_browse, false);
 
-  t.is(rootItems[1]?.title, "Untitled");
+  t.is(rootItems[1]?.title, "-");
   t.is(rootItems[1]?.can_play, false);
   t.is(rootItems[1]?.can_browse, false);
 
@@ -166,7 +166,7 @@ test("browse (path mode at root and subpath): marks empty and whitespace titles 
   t.true(subRes instanceof uc.BrowseResult);
   const subItems = (subRes as uc.BrowseResult).media!.items!;
 
-  t.is(subItems[0]?.title, "Untitled");
+  t.is(subItems[0]?.title, "-");
   t.is(subItems[0]?.media_id, "Library/Albums/");
   t.is(subItems[0]?.can_play, false);
   t.is(subItems[0]?.can_browse, false);
@@ -198,8 +198,86 @@ test("search: handles items with empty title", async (t) => {
   t.true(res instanceof uc.SearchResult);
   const searchResult = res as uc.SearchResult;
   t.is(searchResult.media.length, 1);
-  t.is(searchResult.media[0]?.title, "Untitled");
+  t.is(searchResult.media[0]?.title, "-");
   t.is(searchResult.media[0]?.media_id, "999:1");
   t.is(searchResult.media[0]?.can_play, true);
   t.is(searchResult.media[0]?.can_browse, true);
+});
+
+test("browse: omits empty and null subtitles (issue #829 My Live Radio)", async (t) => {
+  const items: Item[] = [
+    {
+      title: "BBC Radio 1 Dance",
+      subtitle: "London, UK English",
+      image_key: "afd611dd",
+      item_key: "40:0",
+      hint: "action"
+    },
+    { title: "Mix Megapol", subtitle: "", image_key: "2a26161f", item_key: "40:2", hint: "action" },
+    { title: "Radio Rock", subtitle: "   ", image_key: "4457c52a", item_key: "40:4", hint: "action" },
+    // Roon sends null, even though the type says string | undefined
+    { title: "Radio SuomiPop", subtitle: null as unknown as string, item_key: "40:5", hint: "action" }
+  ];
+  const list = { level: 1, title: "My Live Radio", subtitle: "", count: items.length };
+
+  const player = createTestPlayer({
+    browse: async (): Promise<RoonApiBrowseResponse> => ({ action: "list", list }),
+    load: async (): Promise<RoonApiBrowseLoadResponse> => ({ items, offset: 0, list })
+  });
+
+  const res = await player.browse({ media_id: "39:2", stable_ids: false, paging: new uc.Paging(1, 20) });
+  t.true(res instanceof uc.BrowseResult);
+  const media = (res as uc.BrowseResult).media!;
+
+  t.is(media.subtitle, undefined);
+  t.is(media.items?.length, 4);
+  t.is(media.items![0]?.subtitle, "London, UK English");
+  t.is(media.items![1]?.subtitle, undefined);
+  t.is(media.items![2]?.subtitle, undefined);
+  t.is(media.items![3]?.subtitle, undefined);
+  t.false("subtitle" in JSON.parse(JSON.stringify(media.items![1])));
+});
+
+test("truncate: cuts at max length in code points without splitting surrogate pairs", (t) => {
+  t.is(truncate("abc", 3), "abc");
+  t.is(truncate("abcd", 3), "abc");
+  // "🎵" is one code point but two UTF-16 code units
+  t.is(truncate("🎵🎵🎵", 3), "🎵🎵🎵");
+  t.is(truncate("🎵🎵🎵🎵", 3), "🎵🎵🎵");
+  t.is(truncate("a🎵b", 2), "a🎵");
+});
+
+test("displayTitle and optionalText: enforce BrowseMediaItem length limits", (t) => {
+  t.is(displayTitle(undefined), "-");
+  t.is(displayTitle(null), "-");
+  t.is(displayTitle(" "), "-");
+  t.is(displayTitle("x".repeat(300)).length, 255);
+
+  t.is(optionalText(undefined), undefined);
+  t.is(optionalText(null), undefined);
+  t.is(optionalText(" "), undefined);
+  t.is(optionalText(" a "), "a");
+  t.is(optionalText("x".repeat(300))!.length, 255);
+  t.is(optionalText("x".repeat(40000), 32768)!.length, 32768);
+});
+
+test("browse: cuts long title and subtitle to 255 characters", async (t) => {
+  const long = "Ludwig van Beethoven, ".repeat(20); // 440 chars
+  const items: Item[] = [{ title: long, subtitle: long, item_key: "1:0", hint: "list" }];
+  const list = { level: 1, title: long, subtitle: long, count: items.length };
+
+  const player = createTestPlayer({
+    browse: async (): Promise<RoonApiBrowseResponse> => ({ action: "list", list }),
+    load: async (): Promise<RoonApiBrowseLoadResponse> => ({ items, offset: 0, list })
+  });
+
+  const res = await player.browse({ media_id: "1", stable_ids: false, paging: new uc.Paging(1, 20) });
+  t.true(res instanceof uc.BrowseResult);
+  const media = (res as uc.BrowseResult).media!;
+
+  t.is(media.title.length, 255);
+  t.is(media.subtitle?.length, 255);
+  t.is(media.items![0]?.title.length, 255);
+  t.is(media.items![0]?.subtitle?.length, 255);
+  t.true(long.startsWith(media.items![0]!.title));
 });

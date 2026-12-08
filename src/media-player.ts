@@ -70,12 +70,37 @@ export function getLoopMode(repeat: string | undefined): LoopSetting {
   }
 }
 
+/** Max length of the BrowseMediaItem `title`, `subtitle`, `artist` and `album` fields. */
+const MAX_TEXT_LENGTH = 255;
+/** Max length of the BrowseMediaItem `thumbnail` field. */
+const MAX_THUMBNAIL_LENGTH = 32768;
+
+/**
+ * Cut a string to the given max length in Unicode code points (JSON schema `maxLength` semantics).
+ * Unlike `String.slice`, this never splits a surrogate pair.
+ */
+export function truncate(text: string, maxLength: number): string {
+  if (text.length <= maxLength) {
+    return text; // UTF-16 length is >= code point count
+  }
+  return Array.from(text).slice(0, maxLength).join("");
+}
+
 /**
  * BrowseMediaItem requires a non-empty title, but Roon returns empty titles for e.g. albums without an album tag.
  * Without a fallback, a single such item fails the whole browse page.
  */
-function displayTitle(title: string | undefined): string {
-  return title?.trim() || "Untitled";
+export function displayTitle(title: string | null | undefined): string {
+  return truncate(title?.trim() || "-", MAX_TEXT_LENGTH);
+}
+
+/**
+ * Optional BrowseMediaItem text fields must be omitted or contain at least one character.
+ * Roon returns empty strings for e.g. live radio stations without a location (subtitle: "") or `null`.
+ */
+export function optionalText(text: string | null | undefined, maxLength: number = MAX_TEXT_LENGTH): string | undefined {
+  const trimmed = text?.trim();
+  return trimmed ? truncate(trimmed, maxLength) : undefined;
 }
 
 export class RoonMediaPlayer extends uc.MediaPlayer {
@@ -501,11 +526,13 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         mediaPath
       });
       const browseItem = new uc.BrowseMediaItem(contentId, title, {
-        subtitle: header.subtitle,
+        subtitle: optionalText(header.subtitle),
         media_class: KnownMediaClass.Directory,
         media_type: mediaType,
         can_browse: children.length > 0,
-        thumbnail: resultHeader.list.image_key ? browseService.buildImageUrl(resultHeader.list.image_key) : undefined,
+        thumbnail: resultHeader.list.image_key
+          ? optionalText(browseService.buildImageUrl(resultHeader.list.image_key), MAX_THUMBNAIL_LENGTH)
+          : undefined,
         items: children
       });
 
@@ -537,7 +564,9 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         const addressable = !isPathBrowsing || !!item.title?.trim();
         const imageId = item.image_key || override?.listImageId;
         const thumbnail =
-          imageId && this.roonDriver.browseService ? this.roonDriver.browseService.buildImageUrl(imageId) : undefined;
+          imageId && this.roonDriver.browseService
+            ? optionalText(this.roonDriver.browseService.buildImageUrl(imageId), MAX_THUMBNAIL_LENGTH)
+            : undefined;
 
         const mediaContentId = isPathBrowsing
           ? this.createMediaPath(override.mediaPath!, item.title)
@@ -566,7 +595,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         }
 
         return new uc.BrowseMediaItem(mediaContentId, title, {
-          subtitle: item.subtitle,
+          subtitle: optionalText(item.subtitle),
           media_class: mediaClass,
           media_type: mediaContentType,
           can_play: addressable,
