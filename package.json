@@ -15,7 +15,7 @@
   "author": "Unfolded Circle",
   "license": "MPL-2.0",
   "dependencies": {
-    "@unfoldedcircle/integration-api": "^0.5.0",
+    "@unfoldedcircle/integration-api": "^0.6.0",
     "debug": "^4.4.3",
     "node-roon-api": "github:unfoldedcircle/node-roon-api#9768f37311f53ee2263a47fa6268c10ffb20e679",
     "node-roon-api-browse": "github:roonlabs/node-roon-api-browse#98adcbaba3a30fd6ce109c1f04cd361536143222",
