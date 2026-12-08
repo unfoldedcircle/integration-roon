@@ -203,3 +203,37 @@ test("search: handles items with empty title", async (t) => {
   t.is(searchResult.media[0]?.can_play, true);
   t.is(searchResult.media[0]?.can_browse, true);
 });
+
+test("browse: omits empty and null subtitles (issue #829 My Live Radio)", async (t) => {
+  const items: Item[] = [
+    {
+      title: "BBC Radio 1 Dance",
+      subtitle: "London, UK English",
+      image_key: "afd611dd",
+      item_key: "40:0",
+      hint: "action"
+    },
+    { title: "Mix Megapol", subtitle: "", image_key: "2a26161f", item_key: "40:2", hint: "action" },
+    { title: "Radio Rock", subtitle: "   ", image_key: "4457c52a", item_key: "40:4", hint: "action" },
+    // Roon sends null, even though the type says string | undefined
+    { title: "Radio SuomiPop", subtitle: null as unknown as string, item_key: "40:5", hint: "action" }
+  ];
+  const list = { level: 1, title: "My Live Radio", subtitle: "", count: items.length };
+
+  const player = createTestPlayer({
+    browse: async (): Promise<RoonApiBrowseResponse> => ({ action: "list", list }),
+    load: async (): Promise<RoonApiBrowseLoadResponse> => ({ items, offset: 0, list })
+  });
+
+  const res = await player.browse({ media_id: "39:2", stable_ids: false, paging: new uc.Paging(1, 20) });
+  t.true(res instanceof uc.BrowseResult);
+  const media = (res as uc.BrowseResult).media!;
+
+  t.is(media.subtitle, undefined);
+  t.is(media.items?.length, 4);
+  t.is(media.items![0]?.subtitle, "London, UK English");
+  t.is(media.items![1]?.subtitle, undefined);
+  t.is(media.items![2]?.subtitle, undefined);
+  t.is(media.items![3]?.subtitle, undefined);
+  t.false("subtitle" in JSON.parse(JSON.stringify(media.items![1])));
+});

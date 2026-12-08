@@ -78,6 +78,14 @@ function displayTitle(title: string | undefined): string {
   return title?.trim() || "Untitled";
 }
 
+/**
+ * Optional BrowseMediaItem text fields must be omitted or contain at least one character.
+ * Roon returns empty strings for e.g. live radio stations without a location (subtitle: "") or `null`.
+ */
+function optionalText(text: string | null | undefined): string | undefined {
+  return text?.trim() || undefined;
+}
+
 export class RoonMediaPlayer extends uc.MediaPlayer {
   private _supportsStandby = false;
 
@@ -501,7 +509,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         mediaPath
       });
       const browseItem = new uc.BrowseMediaItem(contentId, title, {
-        subtitle: header.subtitle,
+        subtitle: optionalText(header.subtitle),
         media_class: KnownMediaClass.Directory,
         media_type: mediaType,
         can_browse: children.length > 0,
@@ -566,7 +574,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         }
 
         return new uc.BrowseMediaItem(mediaContentId, title, {
-          subtitle: item.subtitle,
+          subtitle: optionalText(item.subtitle),
           media_class: mediaClass,
           media_type: mediaContentType,
           can_play: addressable,
