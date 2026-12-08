@@ -11,6 +11,16 @@ _Changes in the next release_
 
 ---
 
+## 0.7.0 - 2026-12-08
+
+### Fixed
+
+- Media subtitle in media browsing and truncate string fields ([#113](https://github.com/unfoldedcircle/integration-roon/pull/113)).
+
+### Changed
+
+- Update dependencies and GitHub Actions.
+
 ## 0.6.3 - 2026-11-06
 
 ### Fixed

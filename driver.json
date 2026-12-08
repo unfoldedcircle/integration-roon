@@ -1,12 +1,23 @@
 {
   "driver_id": "uc_roon_driver",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "min_core_api": "0.20.0",
   "name": { "en": "Roon" },
   "icon": "uc:music",
   "description": {
     "en": "Control Roon with Remote Two/3.",
-    "de": "Steuere Roon mit Remote Two/3."
+    "de": "Steuere Roon mit Remote Two/3.",
+    "fr": "Contrôlez Roon avec Remote Two/3.",
+    "it": "Controlla Roon con Remote Two/3.",
+    "es": "Controla Roon con Remote Two/3.",
+    "pt": "Controla o Roon com o Remote Two/3.",
+    "nl": "Bedien Roon met Remote Two/3.",
+    "da": "Styr Roon med Remote Two/3.",
+    "no": "Styr Roon med Remote Two/3.",
+    "sv": "Styr Roon med Remote Two/3.",
+    "fi": "Ohjaa Roonia Remote Two/3 -laitteella.",
+    "pl": "Steruj Roon za pomocą Remote Two/3.",
+    "hu": "Vezéreld a Roont a Remote Two/3 segítségével."
   },
   "developer": {
     "name": "Unfolded Circle ApS",
@@ -17,25 +28,58 @@
   "setup_data_schema": {
     "title": {
       "en": "Integration setup",
-      "de": "Integrationssetup"
+      "de": "Integrationssetup",
+      "fr": "Configuration de l'intégration",
+      "it": "Configurazione dell'integrazione",
+      "es": "Configuración de la integración",
+      "pt": "Configuração da integração",
+      "nl": "Integratie-instellingen",
+      "da": "Opsætning af integration",
+      "no": "Oppsett av integrasjon",
+      "sv": "Konfiguration av integration",
+      "fi": "Integraation asetukset",
+      "pl": "Konfiguracja integracji",
+      "hu": "Integráció beállítása"
     },
     "settings": [
       {
         "id": "info",
         "label": {
           "en": "Setup process",
-          "de": "Setup Fortschritt"
+          "de": "Setup Fortschritt",
+          "fr": "Processus de configuration",
+          "it": "Processo di configurazione",
+          "es": "Proceso de configuración",
+          "pt": "Processo de configuração",
+          "nl": "Installatieproces",
+          "da": "Opsætningsproces",
+          "no": "Oppsettprosess",
+          "sv": "Konfigurationsprocess",
+          "fi": "Asetusprosessi",
+          "pl": "Proces konfiguracji",
+          "hu": "Beállítási folyamat"
         },
         "field": {
           "label": {
             "value": {
               "en": "- The integration will enable an extension for Roon on your network.\n- The extension needs to be authorized in the Roon application under _Settings, Extensions_.\n- All available Roon zones at the time of the setup process are stored in the integration.\n- To add or remove a zone, the setup needs to be run again.\n- A media-player entity is created for each zone to control playback and show media artwork.",
-              "de": "- Die Integration wird eine Erweiterung für Roon in Ihrem Netzwerk aktivieren.\n- Die Erweiterung muss in der Roon-Anwendung unter _Einstellungen, Erweiterungen_ autorisiert werden.\n- Alle zum Zeitpunkt des Setup-Prozesses verfügbaren Roon-Zonen werden in der Integration gespeichert.\n- Um eine Zone hinzuzufügen oder zu entfernen, muss das Setup erneut ausgeführt werden.\n- Für jede Zone wird eine Medienplayer-Entität erstellt, um die Wiedergabe zu steuern und Mediencover anzuzeigen."
+              "de": "- Die Integration wird eine Erweiterung für Roon in deinem Netzwerk aktivieren.\n- Die Erweiterung muss in der Roon-Anwendung unter _Einstellungen, Erweiterungen_ autorisiert werden.\n- Alle zum Zeitpunkt des Setup-Prozesses verfügbaren Roon-Zonen werden in der Integration gespeichert.\n- Um eine Zone hinzuzufügen oder zu entfernen, muss das Setup erneut ausgeführt werden.\n- Für jede Zone wird eine Medienplayer-Entität erstellt, um die Wiedergabe zu steuern und Mediencover anzuzeigen.",
+              "fr": "- L'intégration activera une extension pour Roon sur votre réseau.\n- L'extension doit être autorisée dans l'application Roon sous _Paramètres, Extensions_.\n- Toutes les zones Roon disponibles au moment de la configuration sont enregistrées dans l'intégration.\n- Pour ajouter ou supprimer une zone, la configuration doit être exécutée à nouveau.\n- Une entité lecteur multimédia est créée pour chaque zone afin de contrôler la lecture et d'afficher les pochettes.",
+              "it": "- L'integrazione attiverà un'estensione per Roon nella tua rete.\n- L'estensione deve essere autorizzata nell'applicazione Roon in _Impostazioni, Estensioni_.\n- Tutte le zone Roon disponibili al momento della configurazione vengono salvate nell'integrazione.\n- Per aggiungere o rimuovere una zona, è necessario eseguire di nuovo la configurazione.\n- Per ogni zona viene creata un'entità media player per controllare la riproduzione e mostrare le copertine.",
+              "es": "- La integración activará una extensión para Roon en tu red.\n- La extensión debe autorizarse en la aplicación Roon en _Ajustes, Extensiones_.\n- Todas las zonas de Roon disponibles durante el proceso de configuración se guardan en la integración.\n- Para añadir o quitar una zona, hay que volver a ejecutar la configuración.\n- Se crea una entidad de reproductor multimedia para cada zona para controlar la reproducción y mostrar las carátulas.",
+              "pt": "- A integração ativará uma extensão para o Roon na tua rede.\n- A extensão tem de ser autorizada na aplicação Roon em _Definições, Extensões_.\n- Todas as zonas Roon disponíveis no momento da configuração são guardadas na integração.\n- Para adicionar ou remover uma zona, é necessário executar novamente a configuração.\n- É criada uma entidade de leitor multimédia para cada zona, para controlar a reprodução e mostrar a capa dos conteúdos.",
+              "nl": "- De integratie activeert een extensie voor Roon op je netwerk.\n- De extensie moet worden geautoriseerd in de Roon-applicatie onder _Instellingen, Extensies_.\n- Alle Roon-zones die tijdens het installatieproces beschikbaar zijn, worden in de integratie opgeslagen.\n- Om een zone toe te voegen of te verwijderen, moet de installatie opnieuw worden uitgevoerd.\n- Voor elke zone wordt een mediaspeler-entiteit aangemaakt om het afspelen te bedienen en albumhoezen weer te geven.",
+              "da": "- Integrationen aktiverer en udvidelse til Roon på dit netværk.\n- Udvidelsen skal godkendes i Roon-applikationen under _Indstillinger, Udvidelser_.\n- Alle Roon-zoner, der er tilgængelige under opsætningen, gemmes i integrationen.\n- For at tilføje eller fjerne en zone skal opsætningen køres igen.\n- Der oprettes en medieafspiller-entitet for hver zone til at styre afspilning og vise cover.",
+              "no": "- Integrasjonen aktiverer en utvidelse for Roon på nettverket ditt.\n- Utvidelsen må godkjennes i Roon-applikasjonen under _Innstillinger, Utvidelser_.\n- Alle Roon-soner som er tilgjengelige under oppsettet, lagres i integrasjonen.\n- For å legge til eller fjerne en sone må oppsettet kjøres på nytt.\n- Det opprettes en mediespiller-entitet for hver sone for å styre avspilling og vise coverbilder.",
+              "sv": "- Integrationen aktiverar ett tillägg för Roon i ditt nätverk.\n- Tillägget måste godkännas i Roon-applikationen under _Inställningar, Tillägg_.\n- Alla Roon-zoner som är tillgängliga under konfigurationen sparas i integrationen.\n- För att lägga till eller ta bort en zon måste konfigurationen köras igen.\n- En mediespelar-entitet skapas för varje zon för att styra uppspelningen och visa omslagsbilder.",
+              "fi": "- Integraatio ottaa käyttöön Roon-laajennuksen verkossasi.\n- Laajennus on valtuutettava Roon-sovelluksessa kohdassa _Asetukset, Laajennukset_.\n- Kaikki asetuksen aikana saatavilla olevat Roon-alueet tallennetaan integraatioon.\n- Alueen lisäämiseksi tai poistamiseksi asetus on suoritettava uudelleen.\n- Jokaiselle alueelle luodaan mediasoitinentiteetti, jolla ohjataan toistoa ja näytetään kansikuvat.",
+              "pl": "- Integracja włączy rozszerzenie dla Roon w Twojej sieci.\n- Rozszerzenie musi zostać autoryzowane w aplikacji Roon w sekcji _Ustawienia, Rozszerzenia_.\n- Wszystkie strefy Roon dostępne podczas konfiguracji są zapisywane w integracji.\n- Aby dodać lub usunąć strefę, konfigurację należy uruchomić ponownie.\n- Dla każdej strefy tworzona jest encja odtwarzacza multimediów do sterowania odtwarzaniem i wyświetlania okładek.",
+              "hu": "- Az integráció bekapcsol egy bővítményt a Roon számára a hálózatodon.\n- A bővítményt engedélyezni kell a Roon alkalmazásban a _Beállítások, Bővítmények_ menüpont alatt.\n- A beállítás időpontjában elérhető összes Roon zóna mentésre kerül az integrációban.\n- Zóna hozzáadásához vagy eltávolításához a beállítást újra le kell futtatni.\n- Minden zónához létrejön egy médialejátszó entitás a lejátszás vezérléséhez és a borítóképek megjelenítéséhez."
             }
           }
         }
       }
     ]
   },
-  "release_date": "2026-11-06"
+  "release_date": "2026-12-08"
 }
