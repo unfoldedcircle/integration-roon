@@ -241,3 +241,26 @@ test("coalescers of different outputs are independent", async (t) => {
   ]);
   t.deepEqual(fake2.requests, [{ kind: "steps", value: -1 }]);
 });
+
+test("onIdle is called once when all changes are sent, also after an error", async (t) => {
+  let idleCalls = 0;
+  const fake = createFakeSend();
+  const coalescer = new VolumeCoalescer("test", fake.send, () => idleCalls++);
+  for (let i = 0; i < 10; i++) {
+    coalescer.step(1);
+  }
+  t.is(idleCalls, 0);
+  await idle(coalescer);
+  await delay(ROON_TICK_MS / 5);
+  t.is(fake.requests.length, 2);
+  t.is(idleCalls, 1);
+
+  let failedIdleCalls = 0;
+  const failing = createFakeSend({ error: "NetworkError" });
+  const failingCoalescer = new VolumeCoalescer("test", failing.send, () => failedIdleCalls++);
+  failingCoalescer.step(1);
+  failingCoalescer.step(1);
+  await idle(failingCoalescer);
+  await delay(ROON_TICK_MS / 5);
+  t.is(failedIdleCalls, 1);
+});

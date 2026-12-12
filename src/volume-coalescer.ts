@@ -30,10 +30,12 @@ export class VolumeCoalescer {
   /**
    * @param name Name for logging, e.g. the output display name.
    * @param send Function sending a single request to Roon.
+   * @param onIdle Optional callback, called when a request completed (or failed) and no further change is pending.
    */
   constructor(
     private readonly name: string,
-    private readonly send: VolumeSendFn
+    private readonly send: VolumeSendFn,
+    private readonly onIdle?: () => void
   ) {}
 
   /** True if a request is in flight or a change is pending. */
@@ -106,6 +108,7 @@ export class VolumeCoalescer {
         }
         this.inFlight = false;
         this.flush();
+        this.notifyIdle();
       },
       (e: unknown) => {
         if (generation !== this.generation) {
@@ -123,8 +126,20 @@ export class VolumeCoalescer {
           e instanceof Error ? e.message : e,
           dropped ? `. Dropping pending change: ${dropped}` : ""
         );
+        this.notifyIdle();
       }
     );
+  }
+
+  private notifyIdle() {
+    if (this.busy || !this.onIdle) {
+      return;
+    }
+    try {
+      this.onIdle();
+    } catch (e: unknown) {
+      log.error("Volume idle callback for '%s' failed: %s", this.name, e);
+    }
   }
 
   private describePending(): string {

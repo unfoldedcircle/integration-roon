@@ -27,6 +27,7 @@ import {
   calculateVolumeAbsolute,
   calculateVolumeAfterSteps,
   calculateVolumeNormalized,
+  calculateVolumeToPercentage,
   calculateVolumeUp,
   type ChangeVolumeHow,
   clampVolume
@@ -147,12 +148,17 @@ export function optionalText(text: string | null | undefined, maxLength: number 
   return trimmed ? truncate(trimmed, maxLength) : undefined;
 }
 
+/** Delay after the last completed volume request until the volume reported by Roon is taken over. */
+export const VOLUME_RECONCILE_DELAY_MS = 300;
+
 export class RoonMediaPlayer extends uc.MediaPlayer {
   private _supportsStandby = false;
   /** Volume request coalescer per output ID. */
   private readonly volumeQueues = new Map<string, VolumeCoalescer>();
   /** Expected native volume value per output ID while volume requests are pending or in flight. */
   private readonly expectedVolume = new Map<string, number>();
+  /** Pending take-over of the volume reported by Roon after the last volume request completed. */
+  private volumeReconcileTimer: ReturnType<typeof setTimeout> | undefined;
   /** Roon transport the volume queues were used with. */
   private volumeTransport: RoonApiTransport | null = null;
 
@@ -747,7 +753,11 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     const queue = this.getVolumeQueue(output!);
 
     // Base the optimistic value on the previous expectation while earlier changes aren't confirmed by Roon yet
-    const base = queue.busy ? (this.expectedVolume.get(output!.output_id) ?? v.value) : v.value;
+    // or the final value isn't taken over from Roon yet
+    const base =
+      queue.busy || this.volumeReconcileTimer !== undefined
+        ? (this.expectedVolume.get(output!.output_id) ?? v.value)
+        : v.value;
     queue.step(delta);
     if (base !== undefined) {
       this.updateExpectedVolume(output!, v, calculateVolumeAfterSteps(v, base, delta));
@@ -769,6 +779,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     if (value === undefined || v.type === "incremental") {
       return;
     }
+    this.cancelVolumeReconcile();
     this.expectedVolume.set(output.output_id, value);
     this.roonDriver.updateEntityAttributes(this.id, {
       [uc.MediaPlayerAttributes.Volume]: calculateValueToPercentage(v, value)
@@ -787,8 +798,10 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     if (!queue) {
       // relative_step for number / db, relative for incremental volume controls
       const stepHow = output.volume ? calculateVolumeUp(output.volume).how : "relative_step";
-      queue = new VolumeCoalescer(output.display_name, (request) =>
-        this.sendVolumeRequest(outputId, request.kind === "steps" ? stepHow : "absolute", request.value)
+      queue = new VolumeCoalescer(
+        output.display_name,
+        (request) => this.sendVolumeRequest(outputId, request.kind === "steps" ? stepHow : "absolute", request.value),
+        () => this.scheduleVolumeReconcile()
       );
       this.volumeQueues.set(outputId, queue);
     }
@@ -796,8 +809,57 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
   }
 
   private clearVolumeQueues() {
+    this.cancelVolumeReconcile();
     this.volumeQueues.forEach((queue) => queue.clear());
     this.expectedVolume.clear();
+  }
+
+  /**
+   * True while the volume attribute is driven by the optimistic value: a volume change is queued or in flight, or the
+   * final value hasn't been taken over from Roon yet.
+   *
+   * Roon reports the volume it has applied so far, which lags behind the optimistic value while changes are pending.
+   * The driver must not send the volume of Roon zone updates during this time, otherwise the UI jumps back and forth.
+   */
+  get volumeChangePending(): boolean {
+    if (this.volumeReconcileTimer !== undefined) {
+      return true;
+    }
+    for (const queue of this.volumeQueues.values()) {
+      if (queue.busy) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * All volume changes are sent: take over the volume reported by Roon after a short delay, in case the zone update
+   * with the final volume arrives after the request completion.
+   */
+  private scheduleVolumeReconcile() {
+    this.cancelVolumeReconcile();
+    this.volumeReconcileTimer = setTimeout(() => {
+      this.volumeReconcileTimer = undefined;
+      if (this.volumeChangePending) {
+        return;
+      }
+      this.expectedVolume.clear();
+      const volume = this.roonDriver.getDefaultZoneOutput(this.id)?.volume;
+      if (volume && volume.type !== "incremental") {
+        const percentage = calculateVolumeToPercentage(volume);
+        if (this.attributes?.[uc.MediaPlayerAttributes.Volume] !== percentage) {
+          this.roonDriver.updateEntityAttributes(this.id, { [uc.MediaPlayerAttributes.Volume]: percentage });
+        }
+      }
+    }, VOLUME_RECONCILE_DELAY_MS);
+  }
+
+  private cancelVolumeReconcile() {
+    if (this.volumeReconcileTimer !== undefined) {
+      clearTimeout(this.volumeReconcileTimer);
+      this.volumeReconcileTimer = undefined;
+    }
   }
 
   /**
