@@ -1,0 +1,872 @@
+/**
+ * Fake Roon Core for integration tests.
+ *
+ * Speaks the Roon extension protocol (MOO over WebSocket) as far as the driver uses it: registration, the transport
+ * service (zone subscription, control, volume, settings, standby, grouping) and the browse service with stateful
+ * browse sessions. The behavior follows what was observed with a real Roon Core, see the comments on the handlers.
+ *
+ * @copyright (c) 2026 by Unfolded Circle ApS.
+ * @license Mozilla Public License Version 2.0, see LICENSE for more details.
+ */
+
+import { WebSocketServer, type WebSocket } from "ws";
+import type { Output, Zone } from "node-roon-api";
+
+const TRANSPORT = "com.roonlabs.transport:2";
+const BROWSE = "com.roonlabs.browse:1";
+const REGISTRY = "com.roonlabs.registry:1";
+
+/** Item of the fake browse tree. */
+export interface BrowseNode {
+  title: string;
+  subtitle?: string;
+  hint?: "list" | "action" | "action_list" | "header" | null;
+  image_key?: string;
+  children?: BrowseNode[];
+  /** Media length in seconds if playing this item starts a track. Not set for a live stream. */
+  length?: number;
+}
+
+/** A request received from the extension. */
+export interface CoreRequest {
+  /** Request name without the service, e.g. `control`. */
+  name: string;
+  service: string;
+  body: Record<string, unknown>;
+}
+
+/** A play action executed through the browse service. */
+export interface PlayedItem {
+  zone_or_output_id: string | undefined;
+  /** Titles from the root of the browse session to the executed action. */
+  path: string[];
+}
+
+interface MooRequest {
+  service: string;
+  name: string;
+  requestId: string;
+  body: Record<string, unknown>;
+}
+
+interface BrowseLevel {
+  id: number;
+  node: BrowseNode;
+}
+
+type Handler = (socket: WebSocket, req: MooRequest) => void;
+
+/** Create an output with a `number` volume control 0..100. */
+export function createOutput(id: string, name: string, overrides: Partial<Output> = {}): Output {
+  return {
+    output_id: `1701${id}`,
+    zone_id: `1601${id}`,
+    can_group_with_output_ids: [],
+    display_name: name,
+    volume: {
+      type: "number",
+      min: 0,
+      max: 100,
+      value: 40,
+      step: 1,
+      is_muted: false,
+      hard_limit_min: 0,
+      hard_limit_max: 100,
+      soft_limit: 100
+    },
+    source_controls: [{ control_key: "1", display_name: name, supports_standby: false, status: "indeterminate" }],
+    ...overrides
+  } as Output;
+}
+
+/** Create a stopped zone with a single output. The zone ID is `1601<id>`, the output ID `1701<id>`. */
+export function createZone(id: string, name: string, overrides: Partial<Zone> = {}): Zone {
+  return {
+    zone_id: `1601${id}`,
+    display_name: name,
+    outputs: [createOutput(id, name)],
+    state: "stopped",
+    is_next_allowed: false,
+    is_previous_allowed: false,
+    is_pause_allowed: false,
+    is_play_allowed: false,
+    is_seek_allowed: false,
+    queue_items_remaining: 0,
+    queue_time_remaining: 0,
+    settings: { loop: "disabled", shuffle: false, auto_radio: true },
+    ...overrides
+  } as Zone;
+}
+
+/** Now-playing data of a track. */
+export function nowPlayingTrack(title: string, artist: string, album: string, length: number, position = 0) {
+  return {
+    seek_position: position,
+    length,
+    one_line: { line1: `${title} - ${artist}` },
+    two_line: { line1: title, line2: artist },
+    three_line: { line1: title, line2: artist, line3: album },
+    image_key: "img-track"
+  };
+}
+
+/** Now-playing data of a live radio station: no length, empty lines. */
+export function nowPlayingRadio(station: string) {
+  return {
+    seek_position: null,
+    one_line: { line1: station },
+    two_line: { line1: station, line2: "" },
+    three_line: { line1: station, line2: "", line3: "" },
+    image_key: "img-radio"
+  };
+}
+
+const playActions = (): BrowseNode[] => [
+  { title: "Play Now", hint: "action" },
+  { title: "Add Next", hint: "action" },
+  { title: "Queue", hint: "action" },
+  { title: "Start Radio", hint: "action" }
+];
+
+const track = (title: string, artist: string): BrowseNode => ({
+  title,
+  subtitle: artist,
+  hint: "action_list",
+  children: playActions(),
+  length: 200
+});
+
+const album = (title: string, artist: string, tracks: string[]): BrowseNode => ({
+  title,
+  subtitle: artist,
+  hint: "list",
+  image_key: "img-album",
+  children: [
+    { title: "Play Album", hint: "action_list", children: playActions(), length: 200 },
+    ...tracks.map((t) => track(t, artist))
+  ]
+});
+
+/** The default library of the fake Core. */
+export function defaultLibrary(): BrowseNode {
+  const albums = [
+    album("Harvest", "Neil Young", ["Out on the Weekend", "Harvest", "Heart of Gold"]),
+    album("AC/DC Live", "AC/DC", ["Thunderstruck", "Shoot to Thrill"]),
+    // Roon returns an empty title for albums without an album tag
+    album("", "Unknown Artist", ["Untitled"])
+  ];
+  return {
+    title: "Explore",
+    hint: "list",
+    children: [
+      {
+        title: "Library",
+        hint: "list",
+        children: [
+          {
+            title: "Artists",
+            hint: "list",
+            children: [
+              { title: "Neil Young", hint: "list", children: [albums[0]!] },
+              { title: "AC/DC", hint: "list", children: [albums[1]!] }
+            ]
+          },
+          { title: "Albums", hint: "list", children: albums },
+          {
+            title: "Tracks",
+            hint: "list",
+            children: albums.flatMap((a) => a.children!.slice(1))
+          },
+          { title: "Composers", hint: "list", children: [] }
+        ]
+      },
+      {
+        title: "Playlists",
+        hint: "list",
+        children: [
+          {
+            title: "Morning",
+            subtitle: "2 Tracks",
+            hint: "list",
+            children: [
+              { title: "Play Playlist", hint: "action_list", children: playActions(), length: 200 },
+              track("Heart of Gold", "Neil Young"),
+              track("Thunderstruck", "AC/DC")
+            ]
+          }
+        ]
+      },
+      {
+        title: "My Live Radio",
+        hint: "list",
+        children: [
+          // a station without a location has an empty subtitle
+          { title: "Radio Paradise", subtitle: "", hint: "action", image_key: "img-radio" },
+          { title: "BBC Radio 4", subtitle: "London", hint: "action", image_key: "img-radio" }
+        ]
+      },
+      { title: "Genres", hint: "list", children: [] },
+      { title: "Settings", hint: "list", children: [] }
+    ]
+  };
+}
+
+export class FakeRoonCore {
+  readonly coreId = "fake-core-1";
+  readonly displayName = "Fake Core";
+  readonly displayVersion = "2.75 (build 1727) production";
+
+  /** The current zones. Use the methods to change them, so subscribers are notified. */
+  zones: Zone[];
+  library: BrowseNode;
+  /** All requests received from the extension, in order of arrival. */
+  readonly requests: CoreRequest[] = [];
+  /** All play actions executed through the browse service. */
+  readonly played: PlayedItem[] = [];
+  /** Delay until a `change_volume` request is applied and answered. A real Core applies them on a ~500 ms tick. */
+  volumeDelayMs = 0;
+  /** Requests which are never answered, by request name. Simulates a hanging Core. */
+  readonly unanswered = new Set<string>();
+
+  private server: WebSocketServer | undefined;
+  private _port = 0;
+  private authorized: boolean;
+  private readonly pendingRegistrations: { socket: WebSocket; req: MooRequest }[] = [];
+  private readonly zoneSubscriptions = new Map<WebSocket, MooRequest[]>();
+  private readonly browseSessions = new Map<string, BrowseLevel[]>();
+  private levelCounter = 0;
+  private groupCounter = 0;
+  /** The zones which were merged into a group, by output ID. Restored when the output is ungrouped. */
+  private readonly ungroupedZones = new Map<string, Zone>();
+  private readonly handlers = new Map<string, Handler>();
+
+  constructor(options: { zones?: Zone[]; library?: BrowseNode; authorized?: boolean } = {}) {
+    this.zones = options.zones ?? [];
+    this.library = options.library ?? defaultLibrary();
+    this.authorized = options.authorized ?? true;
+    this.registerHandlers();
+  }
+
+  get port(): number {
+    return this._port;
+  }
+
+  /** Number of connected extensions. */
+  get connections(): number {
+    return this.server?.clients.size ?? 0;
+  }
+
+  /** Start listening on a free local port. */
+  async start(): Promise<number> {
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/api" });
+    this.server = server;
+    await new Promise<void>((resolve, reject) => {
+      server.once("listening", resolve);
+      server.once("error", reject);
+    });
+    const address = server.address();
+    this._port = typeof address === "object" && address ? address.port : 0;
+
+    server.on("connection", (socket) => {
+      socket.on("message", (data) => {
+        const req = parseMoo(data as Buffer);
+        if (req) {
+          this.handleRequest(socket, req);
+        }
+      });
+      socket.on("close", () => {
+        this.zoneSubscriptions.delete(socket);
+        const index = this.pendingRegistrations.findIndex((p) => p.socket === socket);
+        if (index >= 0) {
+          this.pendingRegistrations.splice(index, 1);
+        }
+      });
+    });
+    return this._port;
+  }
+
+  async stop(): Promise<void> {
+    const server = this.server;
+    if (!server) {
+      return;
+    }
+    this.server = undefined;
+    server.clients.forEach((socket) => socket.terminate());
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  /** Close all extension connections, e.g. the Core is restarted or the network is lost. */
+  dropConnections() {
+    this.server?.clients.forEach((socket) => socket.terminate());
+  }
+
+  /** The user enables the extension in Roon: answers pending registrations. */
+  authorize() {
+    this.authorized = true;
+    for (const { socket, req } of this.pendingRegistrations.splice(0)) {
+      this.sendRegistered(socket, req);
+    }
+  }
+
+  /** All requests with the given name, e.g. `control`. */
+  requestsOf(name: string): CoreRequest[] {
+    return this.requests.filter((r) => r.name === name);
+  }
+
+  zone(zoneOrOutputId: unknown): Zone | undefined {
+    return this.zones.find(
+      (z) => z.zone_id === zoneOrOutputId || z.outputs.some((o) => o.output_id === zoneOrOutputId)
+    );
+  }
+
+  output(outputId: unknown): Output | undefined {
+    for (const zone of this.zones) {
+      const output = zone.outputs.find((o) => o.output_id === outputId);
+      if (output) {
+        return output;
+      }
+    }
+    return undefined;
+  }
+
+  /** Change a zone and notify the subscribers with `zones_changed`. */
+  changeZone(zoneOrOutputId: string, change: (zone: Zone) => void) {
+    const zone = this.zone(zoneOrOutputId);
+    if (!zone) {
+      throw new Error(`Unknown zone: ${zoneOrOutputId}`);
+    }
+    change(zone);
+    this.notifyZones({ zones_changed: [zone] });
+  }
+
+  /** Report a new seek position, as Roon does once per second while playing. */
+  seek(zoneId: string, position: number) {
+    const zone = this.zone(zoneId);
+    if (!zone) {
+      throw new Error(`Unknown zone: ${zoneId}`);
+    }
+    if (zone.now_playing) {
+      zone.now_playing.seek_position = position;
+    }
+    this.notifyZones({
+      zones_seek_changed: [{ zone_id: zone.zone_id, seek_position: position, queue_time_remaining: 100 }]
+    });
+  }
+
+  /** A new zone appears, e.g. an endpoint is switched on. */
+  addZone(zone: Zone) {
+    this.zones.push(zone);
+    this.notifyZones({ zones_added: [zone] });
+  }
+
+  /** A zone disappears, e.g. an endpoint is switched off. */
+  removeZone(zoneId: string) {
+    this.zones = this.zones.filter((z) => z.zone_id !== zoneId);
+    this.notifyZones({ zones_removed: [zoneId] });
+  }
+
+  /**
+   * Group outputs: the zones of the outputs are removed and a zone with a new ID containing all outputs is added, in a
+   * single message. The group continues with the playback state of the first output.
+   */
+  groupOutputs(outputIds: string[]) {
+    const removed: string[] = [];
+    const outputs: Output[] = [];
+    let primary: Zone | undefined;
+    for (const outputId of outputIds) {
+      const zone = this.zone(outputId);
+      if (!zone) {
+        throw new Error(`Unknown output: ${outputId}`);
+      }
+      primary ??= zone;
+      if (!removed.includes(zone.zone_id)) {
+        removed.push(zone.zone_id);
+        for (const output of zone.outputs) {
+          if (!this.ungroupedZones.has(output.output_id)) {
+            this.ungroupedZones.set(output.output_id, structuredClone(zone));
+          }
+          outputs.push(output);
+        }
+      }
+    }
+    if (!primary) {
+      return;
+    }
+    const groupId = `1601group${++this.groupCounter}`;
+    const group: Zone = {
+      ...structuredClone(primary),
+      zone_id: groupId,
+      display_name: `${outputs[0]!.display_name} + ${outputs.length - 1}`,
+      outputs: outputs.map((o) => ({ ...o, zone_id: groupId }))
+    };
+    this.zones = this.zones.filter((z) => !removed.includes(z.zone_id));
+    this.zones.push(group);
+    this.notifyZones({ zones_removed: removed, zones_added: [group] });
+  }
+
+  /** Ungroup outputs: the group is removed and the original zones are restored with their original IDs. */
+  ungroupOutputs(outputIds: string[]) {
+    const removed: string[] = [];
+    const added: Zone[] = [];
+    for (const outputId of outputIds) {
+      const group = this.zone(outputId);
+      if (!group || group.outputs.length < 2) {
+        continue;
+      }
+      removed.push(group.zone_id);
+      this.zones = this.zones.filter((z) => z !== group);
+      for (const output of group.outputs) {
+        const original = this.ungroupedZones.get(output.output_id);
+        this.ungroupedZones.delete(output.output_id);
+        if (original) {
+          // volume and mute changes made while grouped are kept
+          const zone: Zone = {
+            ...original,
+            outputs: [{ ...output, zone_id: original.zone_id }]
+          };
+          this.zones.push(zone);
+          added.push(zone);
+        }
+      }
+    }
+    if (removed.length > 0) {
+      this.notifyZones({ zones_removed: removed, zones_added: added });
+    }
+  }
+
+  /** Replace the handler of a request, e.g. to return an error. The name includes the service, see the constants. */
+  onRequest(service: "transport" | "browse" | "registry", name: string, handler: (req: CoreRequest) => string) {
+    const svc = service === "transport" ? TRANSPORT : service === "browse" ? BROWSE : REGISTRY;
+    this.handlers.set(`${svc}/${name}`, (socket, req) => {
+      this.complete(socket, req, handler({ name: req.name, service: req.service, body: req.body }));
+    });
+  }
+
+  // --- protocol ---
+
+  private handleRequest(socket: WebSocket, req: MooRequest) {
+    this.requests.push({ name: req.name, service: req.service, body: req.body });
+    if (this.unanswered.has(req.name)) {
+      return;
+    }
+    const handler = this.handlers.get(`${req.service}/${req.name}`);
+    if (!handler) {
+      this.complete(socket, req, "InvalidRequest", { error: `unknown request: ${req.service}/${req.name}` });
+      return;
+    }
+    handler(socket, req);
+  }
+
+  private send(socket: WebSocket, verb: "CONTINUE" | "COMPLETE", req: MooRequest, name: string, body?: unknown) {
+    if (socket.readyState !== socket.OPEN) {
+      return;
+    }
+    let header = `MOO/1 ${verb} ${name}\nRequest-Id: ${req.requestId}\n`;
+    if (body === undefined) {
+      socket.send(Buffer.from(`${header}\n`), { binary: true });
+      return;
+    }
+    const data = Buffer.from(JSON.stringify(body), "utf8");
+    header += `Content-Length: ${data.length}\nContent-Type: application/json\n\n`;
+    socket.send(Buffer.concat([Buffer.from(header), data]), { binary: true });
+  }
+
+  private complete(socket: WebSocket, req: MooRequest, name: string, body?: unknown) {
+    this.send(socket, "COMPLETE", req, name, body);
+  }
+
+  private notifyZones(body: Record<string, unknown>) {
+    // a real Core sends its own copy of the data: later changes must not leak into messages already sent
+    const copy = structuredClone(body);
+    for (const [socket, subscriptions] of this.zoneSubscriptions) {
+      for (const req of subscriptions) {
+        this.send(socket, "CONTINUE", req, "Changed", copy);
+      }
+    }
+  }
+
+  private sendRegistered(socket: WebSocket, req: MooRequest) {
+    this.send(socket, "CONTINUE", req, "Registered", {
+      core_id: this.coreId,
+      display_name: this.displayName,
+      display_version: this.displayVersion,
+      token: "fake-token",
+      provided_services: [TRANSPORT, BROWSE],
+      http_port: this._port
+    });
+  }
+
+  private registerHandlers() {
+    const on = (name: string, handler: Handler) => this.handlers.set(name, handler);
+
+    on(`${REGISTRY}/info`, (socket, req) => {
+      this.complete(socket, req, "Success", {
+        core_id: this.coreId,
+        display_name: this.displayName,
+        display_version: this.displayVersion
+      });
+    });
+    // An extension which isn't enabled in Roon gets no answer until the user enables it.
+    on(`${REGISTRY}/register`, (socket, req) => {
+      if (this.authorized) {
+        this.sendRegistered(socket, req);
+      } else {
+        this.pendingRegistrations.push({ socket, req });
+      }
+    });
+
+    on(`${TRANSPORT}/subscribe_zones`, (socket, req) => {
+      const subscriptions = this.zoneSubscriptions.get(socket) ?? [];
+      subscriptions.push(req);
+      this.zoneSubscriptions.set(socket, subscriptions);
+      this.send(socket, "CONTINUE", req, "Subscribed", structuredClone({ zones: this.zones }));
+    });
+    on(`${TRANSPORT}/unsubscribe_zones`, (socket, req) => {
+      const subscriptions = this.zoneSubscriptions.get(socket) ?? [];
+      this.zoneSubscriptions.set(
+        socket,
+        subscriptions.filter((s) => s.body.subscription_key !== req.body.subscription_key)
+      );
+      this.complete(socket, req, "Unsubscribed");
+    });
+    on(`${TRANSPORT}/get_zones`, (socket, req) => {
+      this.complete(socket, req, "Success", structuredClone({ zones: this.zones }));
+    });
+
+    const withZone = (handler: (zone: Zone, body: Record<string, unknown>) => void): Handler => {
+      return (socket, req) => {
+        const zone = this.zone(req.body.zone_or_output_id);
+        if (!zone) {
+          this.complete(socket, req, "ZoneNotFound");
+          return;
+        }
+        handler(zone, req.body);
+        this.notifyZones({ zones_changed: [zone] });
+        this.complete(socket, req, "Success");
+      };
+    };
+    const withOutput = (handler: (output: Output, body: Record<string, unknown>) => void): Handler => {
+      return (socket, req) => {
+        const output = this.output(req.body.output_id);
+        if (!output) {
+          this.complete(socket, req, "OutputNotFound");
+          return;
+        }
+        handler(output, req.body);
+        this.notifyZones({ zones_changed: [this.zone(output.output_id)] });
+        this.complete(socket, req, "Success");
+      };
+    };
+
+    on(
+      `${TRANSPORT}/control`,
+      withZone((zone, body) => {
+        const live = !zone.now_playing?.length;
+        switch (body.control) {
+          case "play":
+            zone.state = zone.now_playing ? "playing" : zone.state;
+            break;
+          case "pause":
+            // a live stream can't be paused: it stops
+            zone.state = live ? "stopped" : "paused";
+            break;
+          case "playpause":
+            zone.state = zone.state === "playing" ? (live ? "stopped" : "paused") : "playing";
+            break;
+          case "stop":
+            zone.state = "stopped";
+            break;
+        }
+      })
+    );
+    on(
+      `${TRANSPORT}/seek`,
+      withZone((zone, body) => {
+        if (zone.now_playing) {
+          zone.now_playing.seek_position = body.seconds as number;
+        }
+      })
+    );
+    on(
+      `${TRANSPORT}/change_settings`,
+      withZone((zone, body) => {
+        const settings = { ...body };
+        delete settings.zone_or_output_id;
+        zone.settings = { ...zone.settings, ...settings };
+      })
+    );
+    on(`${TRANSPORT}/change_volume`, (socket, req) => {
+      const apply = withOutput((output, body) => {
+        const volume = output.volume;
+        if (!volume) {
+          return;
+        }
+        const value = body.value as number;
+        const current = volume.value ?? 0;
+        let next = current;
+        if (body.how === "absolute") {
+          next = value;
+        } else if (body.how === "relative") {
+          next = current + value;
+        } else {
+          next = current + value * (volume.step ?? 1);
+        }
+        volume.value = Math.min(volume.max ?? 100, Math.max(volume.min ?? 0, next));
+      });
+      if (this.volumeDelayMs > 0) {
+        setTimeout(() => apply(socket, req), this.volumeDelayMs);
+      } else {
+        apply(socket, req);
+      }
+    });
+    on(
+      `${TRANSPORT}/mute`,
+      withOutput((output, body) => {
+        if (output.volume) {
+          output.volume.is_muted = body.how === "mute";
+        }
+      })
+    );
+    on(
+      `${TRANSPORT}/standby`,
+      withOutput((output, body) => {
+        const control = output.source_controls?.find((c) => c.control_key === body.control_key);
+        if (control) {
+          control.status = "standby";
+        }
+      })
+    );
+    on(
+      `${TRANSPORT}/convenience_switch`,
+      withOutput((output, body) => {
+        const control = output.source_controls?.find((c) => c.control_key === body.control_key);
+        if (control) {
+          control.status = "selected";
+        }
+      })
+    );
+    on(`${TRANSPORT}/pause_all`, (socket, req) => {
+      const changed = this.zones.filter((z) => z.state === "playing");
+      changed.forEach((z) => (z.state = "paused"));
+      if (changed.length > 0) {
+        this.notifyZones({ zones_changed: changed });
+      }
+      this.complete(socket, req, "Success");
+    });
+    on(`${TRANSPORT}/mute_all`, (socket, req) => {
+      for (const zone of this.zones) {
+        for (const output of zone.outputs) {
+          if (output.volume) {
+            output.volume.is_muted = req.body.how === "mute";
+          }
+        }
+      }
+      this.notifyZones({ zones_changed: this.zones });
+      this.complete(socket, req, "Success");
+    });
+    on(`${TRANSPORT}/group_outputs`, (socket, req) => {
+      this.groupOutputs(req.body.output_ids as string[]);
+      this.complete(socket, req, "Success");
+    });
+    on(`${TRANSPORT}/ungroup_outputs`, (socket, req) => {
+      this.ungroupOutputs(req.body.output_ids as string[]);
+      this.complete(socket, req, "Success");
+    });
+
+    on(`${BROWSE}/browse`, (socket, req) => this.handleBrowse(socket, req));
+    on(`${BROWSE}/load`, (socket, req) => this.handleLoad(socket, req));
+  }
+
+  // --- browse service ---
+
+  private session(body: Record<string, unknown>): BrowseLevel[] {
+    const key = `${body.hierarchy}|${body.multi_session_key ?? ""}`;
+    let session = this.browseSessions.get(key);
+    if (!session) {
+      session = [];
+      this.browseSessions.set(key, session);
+    }
+    return session;
+  }
+
+  private pushLevel(session: BrowseLevel[], node: BrowseNode) {
+    session.push({ id: ++this.levelCounter, node });
+  }
+
+  private listOf(session: BrowseLevel[], levelIndex = session.length - 1) {
+    const level = session[levelIndex];
+    if (!level) {
+      return undefined;
+    }
+    return {
+      title: level.node.title,
+      subtitle: level.node.subtitle,
+      image_key: level.node.image_key,
+      count: level.node.children?.length ?? 0,
+      level: levelIndex,
+      hint: level.node.hint === "action_list" ? "action_list" : undefined
+    };
+  }
+
+  private rootNode(body: Record<string, unknown>): BrowseNode {
+    if (body.hierarchy !== "search") {
+      return this.library;
+    }
+    return this.searchResults(typeof body.input === "string" ? body.input : "");
+  }
+
+  /**
+   * Search result as a real Core returns it: one list per category with results. An album in the Albums category is
+   * a list with the album as its only item. A search without results has a single item without an item key.
+   */
+  private searchResults(query: string): BrowseNode {
+    const matches = (node: BrowseNode) => !!query && node.title.toLowerCase().includes(query.toLowerCase());
+    const section = (title: string) =>
+      this.library.children?.find((c) => c.title === "Library")?.children?.find((c) => c.title === title)?.children ??
+      [];
+    const categories: BrowseNode[] = [];
+    const artists = section("Artists").filter(matches);
+    const albums = section("Albums").filter(matches);
+    const tracks = section("Tracks").filter(matches);
+    if (artists.length > 0) {
+      categories.push({ title: "Artists", hint: "list", children: artists });
+    }
+    if (albums.length > 0) {
+      categories.push({
+        title: "Albums",
+        hint: "list",
+        children: albums.map((a) => ({ title: a.title, subtitle: a.subtitle, hint: "list" as const, children: [a] }))
+      });
+    }
+    if (tracks.length > 0) {
+      categories.push({ title: "Tracks", hint: "list", children: tracks });
+    }
+    if (categories.length === 0) {
+      return { title: "Search", hint: "list", children: [{ title: "No Results", hint: null }] };
+    }
+    return { title: "Search", hint: "list", children: categories };
+  }
+
+  private handleBrowse(socket: WebSocket, req: MooRequest) {
+    const body = req.body;
+    const session = this.session(body);
+
+    if (body.pop_all) {
+      session.length = 0;
+      this.pushLevel(session, this.rootNode(body));
+    } else if (typeof body.pop_levels === "number") {
+      session.length = Math.max(1, session.length - body.pop_levels);
+    } else if (typeof body.item_key === "string") {
+      // An item key is only valid in the session and for the level it was returned from.
+      const [levelId, index] = body.item_key.split(":").map(Number);
+      const levelIndex = session.findIndex((l) => l.id === levelId);
+      const node = levelIndex >= 0 ? session[levelIndex]!.node.children?.[index ?? -1] : undefined;
+      if (!node) {
+        this.complete(socket, req, "InvalidItemKey");
+        return;
+      }
+      session.length = levelIndex + 1;
+
+      if (node.hint === "action") {
+        this.executeAction(session, node, body.zone_or_output_id as string | undefined);
+        const parent = session[session.length - 1]!.node;
+        if (parent.hint === "action_list") {
+          // back to the list containing the action list
+          session.length = Math.max(1, session.length - 1);
+        } else {
+          // an action in a regular list, e.g. a radio station: Roon returns to the root
+          session.length = 1;
+        }
+      } else {
+        this.pushLevel(session, node);
+      }
+    } else if (session.length === 0) {
+      this.pushLevel(session, this.rootNode(body));
+    }
+
+    this.complete(socket, req, "Success", { action: "list", list: this.listOf(session) });
+  }
+
+  private handleLoad(socket: WebSocket, req: MooRequest) {
+    const body = req.body;
+    const session = this.session(body);
+    const levelIndex = typeof body.level === "number" ? body.level : session.length - 1;
+    const level = session[levelIndex];
+    if (!level) {
+      this.complete(socket, req, "InvalidLevel");
+      return;
+    }
+    const offset = typeof body.offset === "number" ? body.offset : 0;
+    const count = typeof body.count === "number" ? body.count : 100;
+    const items = (level.node.children ?? []).slice(offset, offset + count).map((node, i) => ({
+      title: node.title,
+      subtitle: node.subtitle,
+      image_key: node.image_key,
+      // display-only items have no item key
+      item_key: node.hint === null || node.hint === "header" ? undefined : `${level.id}:${offset + i}`,
+      hint: node.hint
+    }));
+    this.complete(socket, req, "Success", { items, offset, list: this.listOf(session, levelIndex) });
+  }
+
+  /** Execute a play action: record it and start playback in the zone. */
+  private executeAction(session: BrowseLevel[], action: BrowseNode, zoneOrOutputId: string | undefined) {
+    const path = [...session.slice(1).map((l) => l.node.title), action.title];
+    this.played.push({ zone_or_output_id: zoneOrOutputId, path });
+
+    const zone = this.zone(zoneOrOutputId);
+    if (!zone || action.title === "Queue" || action.title === "Add Next") {
+      return;
+    }
+    const parent = session[session.length - 1]!.node;
+    if (parent.hint === "action_list") {
+      const container = session[session.length - 2]?.node;
+      const title = parent.title.startsWith("Play ") ? (container?.title ?? parent.title) : parent.title;
+      zone.now_playing = nowPlayingTrack(title, parent.subtitle ?? "", container?.title ?? "", parent.length ?? 200);
+      zone.is_seek_allowed = true;
+      zone.is_next_allowed = true;
+      zone.is_previous_allowed = true;
+    } else {
+      zone.now_playing = nowPlayingRadio(action.title) as unknown as Zone["now_playing"];
+      zone.is_seek_allowed = false;
+      zone.is_next_allowed = false;
+      zone.is_previous_allowed = false;
+    }
+    zone.state = "playing";
+    this.notifyZones({ zones_changed: [zone] });
+  }
+}
+
+/** Parse a MOO request. Returns undefined for anything else. */
+function parseMoo(data: Buffer): MooRequest | undefined {
+  const headerEnd = data.indexOf("\n\n");
+  if (headerEnd < 0) {
+    return undefined;
+  }
+  const lines = data.subarray(0, headerEnd).toString("utf8").split("\n");
+  const first = /^MOO\/1 REQUEST ([^/]+)\/(.*)$/.exec(lines[0] ?? "");
+  if (!first) {
+    return undefined;
+  }
+  const headers = new Map<string, string>();
+  for (const line of lines.slice(1)) {
+    const match = /^([^:]+): *(.*)$/.exec(line);
+    if (match) {
+      headers.set(match[1]!, match[2]!);
+    }
+  }
+  const requestId = headers.get("Request-Id");
+  if (requestId === undefined) {
+    return undefined;
+  }
+  let body: Record<string, unknown> = {};
+  const length = Number(headers.get("Content-Length") ?? 0);
+  if (length > 0) {
+    try {
+      body = JSON.parse(data.subarray(headerEnd + 2, headerEnd + 2 + length).toString("utf8"));
+    } catch {
+      return undefined;
+    }
+  }
+  return { service: first[1]!, name: first[2]!, requestId, body };
+}

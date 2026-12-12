@@ -125,6 +125,8 @@ declare module "node-roon-api" {
     /** Display Name for this output */
     display_name: string;
     state: PlaybackState;
+    /** The outputs this output can be grouped with, including itself. */
+    can_group_with_output_ids?: string[];
     /** Source controls for this output. */
     source_controls?: SourceControl[];
     /** This field is populated for outputs that support volume control. */
