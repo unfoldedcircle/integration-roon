@@ -36,6 +36,7 @@ _Changes in the next release_
 - On / off no longer report success without doing anything if no usable source control is found: playback is started or stopped instead.
 - Validate the `seek`, `repeat` and `play_media` command parameters and return a bad request error for invalid values.
 - `play_pause` uses Roon's play/pause toggle instead of the possibly outdated entity state.
+- Faster volume control: volume commands are acknowledged without waiting for Roon, changes made while a volume request is pending are sent as one request, and the volume attribute is updated right away ([#23](https://github.com/unfoldedcircle/integration-roon/issues/23)).
 
 ---
 

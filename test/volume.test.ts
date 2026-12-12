@@ -7,7 +7,10 @@ import {
   calculateVolumeDown,
   calculateVolumeNormalized,
   calculateVolumeAbsolute,
-  calculateVolumeToPercentage
+  calculateVolumeToPercentage,
+  calculateVolumeAfterSteps,
+  calculateValueToPercentage,
+  clampVolume
 } from "../src/volume.js";
 import type { Volume } from "node-roon-api";
 
@@ -244,3 +247,60 @@ for (const file of jsonFiles) {
     }
   });
 }
+
+// --- optimistic volume value ----------------------------------------------------------------------------------------
+
+test("calculateVolumeAfterSteps: number volume adds steps × step size", (t) => {
+  const v: Volume = { type: "number", min: 0, max: 100, step: 1, value: 32, is_muted: false };
+  t.is(calculateVolumeAfterSteps(v, 32, 1), 33);
+  t.is(calculateVolumeAfterSteps(v, 32, 10), 42);
+  t.is(calculateVolumeAfterSteps(v, 32, -2), 30);
+  t.is(calculateVolumeAfterSteps(v, 32, 0), 32);
+});
+
+test("calculateVolumeAfterSteps: clamps to min and max", (t) => {
+  const v: Volume = { type: "number", min: 1, max: 100, step: 1, value: 99, is_muted: false };
+  t.is(calculateVolumeAfterSteps(v, 99, 5), 100);
+  t.is(calculateVolumeAfterSteps(v, 2, -5), 1);
+});
+
+test("calculateVolumeAfterSteps: clamps to the soft limit", (t) => {
+  const v: Volume = { type: "number", min: 0, max: 100, step: 1, value: 78, soft_limit: 80, is_muted: false };
+  t.is(calculateVolumeAfterSteps(v, 78, 5), 80);
+  t.is(calculateVolumeAfterSteps(v, 78, -5), 73);
+});
+
+test("calculateVolumeAfterSteps: db volume with fractional step", (t) => {
+  const v: Volume = { type: "db", min: -99.9, max: -10, step: 0.1, value: -25, soft_limit: -25, is_muted: false };
+  t.is(calculateVolumeAfterSteps(v, -25.3, 1), -25.2);
+  t.is(calculateVolumeAfterSteps(v, -25.3, 3), -25);
+  t.is(calculateVolumeAfterSteps(v, -25.3, 10), -25);
+  t.is(calculateVolumeAfterSteps(v, -99.8, -5), -99.9);
+});
+
+test("calculateVolumeAfterSteps: missing step size defaults to 1", (t) => {
+  const v: Volume = { type: "number", min: 0, max: 100, value: 50, is_muted: false };
+  t.is(calculateVolumeAfterSteps(v, 50, 2), 52);
+});
+
+test("calculateVolumeAfterSteps: incremental volume has no value", (t) => {
+  const v: Volume = { type: "incremental", is_muted: false };
+  t.is(calculateVolumeAfterSteps(v, 0, 1), undefined);
+});
+
+test("clampVolume: without range or soft limit the value is unchanged", (t) => {
+  t.is(clampVolume({ type: "number" }, 123), 123);
+  t.is(clampVolume({ type: "number", min: 0, max: 100, soft_limit: 60 }, 70), 60);
+  t.is(clampVolume({ type: "number", min: 0, max: 100, soft_limit: 60 }, -1), 0);
+});
+
+test("calculateValueToPercentage: converts a native value with the volume range", (t) => {
+  const v: Volume = { type: "number", min: 0, max: 100, step: 1, value: 32, is_muted: false };
+  t.is(calculateValueToPercentage(v, 42), 42);
+  const yamaha: Volume = { type: "number", min: 1, max: 100, step: 1, value: 71, is_muted: false };
+  t.is(calculateValueToPercentage(yamaha, 100), 100);
+  t.is(calculateValueToPercentage(yamaha, 1), 0);
+  const db: Volume = { type: "db", min: -80, max: 0, step: 0.5, value: -40, is_muted: false };
+  t.is(calculateValueToPercentage(db, -20), 75);
+  t.is(calculateValueToPercentage({ type: "incremental" }, 5), 0);
+});

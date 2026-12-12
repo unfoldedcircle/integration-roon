@@ -15,7 +15,8 @@ function createTestPlayer(browseServicePartial: Partial<BrowseService>): RoonMed
       ...browseServicePartial
     } as BrowseService,
     getDefaultZoneOutput: () => undefined,
-    setEntityState: () => {}
+    setEntityState: () => {},
+    updateEntityAttributes: () => {}
   };
 
   return new RoonMediaPlayer("zone-1", "Living Room", {}, driver);

@@ -98,6 +98,8 @@ declare module "node-roon-api" {
     value?: number;
     /** The step size for the volume control, in terms of its native units */
     step?: number;
+    /** Upper volume limit configured in Roon, if any. Not part of the documented API. */
+    soft_limit?: number;
     /** True if the zone is muted, false otherwise */
     is_muted?: boolean;
   }

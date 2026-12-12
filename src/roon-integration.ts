@@ -369,7 +369,12 @@ export default class RoonDriver implements RoonDriverInterface {
     entity.updateStandbySupport(getStandbySupport(zone));
 
     // only send attributes that changed: one event per zone change, none if nothing changed
-    const attr = changedAttributes(entity.attributes, this.zoneAttributes(zone));
+    const zoneAttr = this.zoneAttributes(zone);
+    if (entity.volumeChangePending) {
+      // Roon reports the volume applied so far: keep the optimistic value until all volume changes are sent
+      delete zoneAttr[uc.MediaPlayerAttributes.Volume];
+    }
+    const attr = changedAttributes(entity.attributes, zoneAttr);
     if (Object.keys(attr).length === 0) {
       return true;
     }
@@ -515,6 +520,14 @@ export default class RoonDriver implements RoonDriverInterface {
     this.driver.getConfiguredEntities().updateEntityAttributes(entityId, {
       [uc.MediaPlayerAttributes.State]: state
     });
+  }
+
+  public updateEntityAttributes(entityId: string, attributes: uc.EntityAttributes) {
+    // ignore zone if it's not in our zone configuration
+    if (!this.config.hasZone(entityId)) {
+      return;
+    }
+    this.driver.getConfiguredEntities().updateEntityAttributes(entityId, attributes);
   }
 
   async init() {

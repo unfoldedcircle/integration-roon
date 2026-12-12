@@ -23,11 +23,16 @@ import {
   splitMediaPath
 } from "./util.js";
 import {
+  calculateValueToPercentage,
   calculateVolumeAbsolute,
-  calculateVolumeDown,
+  calculateVolumeAfterSteps,
   calculateVolumeNormalized,
-  calculateVolumeUp
+  calculateVolumeToPercentage,
+  calculateVolumeUp,
+  type ChangeVolumeHow,
+  clampVolume
 } from "./volume.js";
+import { VolumeCoalescer } from "./volume-coalescer.js";
 
 const EXCLUDE_ITEMS = [
   "Play Album",
@@ -58,6 +63,7 @@ export interface RoonDriver {
   readonly browseService: BrowseService | null;
   getDefaultZoneOutput(zoneId: string): Output | undefined;
   setEntityState(entityId: string, state: uc.MediaPlayerStates): void;
+  updateEntityAttributes(entityId: string, attributes: uc.EntityAttributes): void;
 }
 
 /**
@@ -142,8 +148,19 @@ export function optionalText(text: string | null | undefined, maxLength: number 
   return trimmed ? truncate(trimmed, maxLength) : undefined;
 }
 
+/** Delay after the last completed volume request until the volume reported by Roon is taken over. */
+export const VOLUME_RECONCILE_DELAY_MS = 300;
+
 export class RoonMediaPlayer extends uc.MediaPlayer {
   private _supportsStandby = false;
+  /** Volume request coalescer per output ID. */
+  private readonly volumeQueues = new Map<string, VolumeCoalescer>();
+  /** Expected native volume value per output ID while volume requests are pending or in flight. */
+  private readonly expectedVolume = new Map<string, number>();
+  /** Pending take-over of the volume reported by Roon after the last volume request completed. */
+  private volumeReconcileTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Roon transport the volume queues were used with. */
+  private volumeTransport: RoonApiTransport | null = null;
 
   constructor(
     zoneId: string,
@@ -168,12 +185,14 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
   async command(cmdId: string, params?: uc.EntityCommandParams): Promise<uc.StatusCodes> {
     if (!this.roonDriver.roonPaired) {
       log.error(`Roon is not paired. Not executing command ${cmdId}`);
+      this.clearVolumeQueues();
       this.roonDriver.setEntityState(this.id, uc.MediaPlayerStates.Unavailable);
       return uc.StatusCodes.ServiceUnavailable;
     }
 
     if (!this.roonDriver.roonTransport) {
       log.error(`RoonTransport is not initialized. Not executing command ${cmdId}`);
+      this.clearVolumeQueues();
       this.roonDriver.setEntityState(this.id, uc.MediaPlayerStates.Unavailable);
       return uc.StatusCodes.ServiceUnavailable;
     }
@@ -669,42 +688,38 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
   }
 
   /**
-   * Volume up by one logical step (button behavior)
+   * Volume up by one logical step (button behavior).
+   *
+   * Returns as soon as the step is queued: Roon applies volume changes on a ~500 ms tick, see {@link VolumeCoalescer}.
    *
    * https://github.com/RoonLabs/node-roon-api-transport/blob/master/lib.js#L62-L73
    */
   async volumeUp(): Promise<uc.StatusCodes> {
-    const output = this.roonDriver.getDefaultZoneOutput(this.id);
-    const v = this.ensureVolume(output);
-
-    const { how, value } = calculateVolumeUp(v);
-
-    return await this.callChangeVolume(output!, how, value);
+    return this.queueVolumeSteps(1);
   }
 
   /**
-   * Volume down by one logical step (button behavior)
+   * Volume down by one logical step (button behavior).
+   *
+   * Returns as soon as the step is queued.
    */
   async volumeDown(): Promise<uc.StatusCodes> {
-    const output = this.roonDriver.getDefaultZoneOutput(this.id);
-    const v = this.ensureVolume(output);
-
-    const { how, value } = calculateVolumeDown(v);
-
-    return await this.callChangeVolume(output!, how, value);
+    return this.queueVolumeSteps(-1);
   }
 
   /**
    * Direct volume set, normalized 0..1 (or any 0..100 UI that you map to 0..1)
    * Only for db/number-like controls.
+   *
+   * Returns as soon as the value is queued.
    */
   async setVolumeNormalized(norm: number): Promise<uc.StatusCodes> {
     const output = this.roonDriver.getDefaultZoneOutput(this.id);
     const v = this.ensureVolume(output);
 
     try {
-      const { how, value } = calculateVolumeNormalized(v, norm);
-      return await this.callChangeVolume(output!, how, value);
+      const { value } = calculateVolumeNormalized(v, norm);
+      return this.queueVolumeAbsolute(output!, v, value);
     } catch (e) {
       log.error((e as Error).message);
       if ((e as Error).message.includes("range")) {
@@ -716,18 +731,147 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
 
   /**
    * Optional: absolute set with a value in native units (db or number)
+   *
+   * Returns as soon as the value is queued.
    */
   async setVolumeAbsolute(nativeValue: number): Promise<uc.StatusCodes> {
     const output = this.roonDriver.getDefaultZoneOutput(this.id);
     const v = this.ensureVolume(output);
 
     try {
-      const { how, value } = calculateVolumeAbsolute(v, nativeValue);
-      return await this.callChangeVolume(output!, how, value);
+      const { value } = calculateVolumeAbsolute(v, nativeValue);
+      return this.queueVolumeAbsolute(output!, v, value);
     } catch (e) {
       log.error((e as Error).message);
       return uc.StatusCodes.ServiceUnavailable;
     }
+  }
+
+  private queueVolumeSteps(delta: number): uc.StatusCodes {
+    const output = this.roonDriver.getDefaultZoneOutput(this.id);
+    const v = this.ensureVolume(output);
+    const queue = this.getVolumeQueue(output!);
+
+    // Base the optimistic value on the previous expectation while earlier changes aren't confirmed by Roon yet
+    // or the final value isn't taken over from Roon yet
+    const base =
+      queue.busy || this.volumeReconcileTimer !== undefined
+        ? (this.expectedVolume.get(output!.output_id) ?? v.value)
+        : v.value;
+    queue.step(delta);
+    if (base !== undefined) {
+      this.updateExpectedVolume(output!, v, calculateVolumeAfterSteps(v, base, delta));
+    }
+    return uc.StatusCodes.Ok;
+  }
+
+  private queueVolumeAbsolute(output: Output, v: Volume, value: number): uc.StatusCodes {
+    this.getVolumeQueue(output).absolute(value);
+    this.updateExpectedVolume(output, v, clampVolume(v, value));
+    return uc.StatusCodes.Ok;
+  }
+
+  /**
+   * Optimistic volume attribute update, so the UI follows key presses before Roon reports the new volume.
+   * The next Roon zone update corrects it.
+   */
+  private updateExpectedVolume(output: Output, v: Volume, value: number | undefined) {
+    if (value === undefined || v.type === "incremental") {
+      return;
+    }
+    this.cancelVolumeReconcile();
+    this.expectedVolume.set(output.output_id, value);
+    this.roonDriver.updateEntityAttributes(this.id, {
+      [uc.MediaPlayerAttributes.Volume]: calculateValueToPercentage(v, value)
+    });
+  }
+
+  private getVolumeQueue(output: Output): VolumeCoalescer {
+    // Don't wait for requests sent over a previous Roon Core connection
+    const transport = this.roonDriver.roonTransport;
+    if (transport !== this.volumeTransport) {
+      this.clearVolumeQueues();
+      this.volumeTransport = transport;
+    }
+    const outputId = output.output_id;
+    let queue = this.volumeQueues.get(outputId);
+    if (!queue) {
+      // relative_step for number / db, relative for incremental volume controls
+      const stepHow = output.volume ? calculateVolumeUp(output.volume).how : "relative_step";
+      queue = new VolumeCoalescer(
+        output.display_name,
+        (request) => this.sendVolumeRequest(outputId, request.kind === "steps" ? stepHow : "absolute", request.value),
+        () => this.scheduleVolumeReconcile()
+      );
+      this.volumeQueues.set(outputId, queue);
+    }
+    return queue;
+  }
+
+  private clearVolumeQueues() {
+    this.cancelVolumeReconcile();
+    this.volumeQueues.forEach((queue) => queue.clear());
+    this.expectedVolume.clear();
+  }
+
+  /**
+   * True while the volume attribute is driven by the optimistic value: a volume change is queued or in flight, or the
+   * final value hasn't been taken over from Roon yet.
+   *
+   * Roon reports the volume it has applied so far, which lags behind the optimistic value while changes are pending.
+   * The driver must not send the volume of Roon zone updates during this time, otherwise the UI jumps back and forth.
+   */
+  get volumeChangePending(): boolean {
+    if (this.volumeReconcileTimer !== undefined) {
+      return true;
+    }
+    for (const queue of this.volumeQueues.values()) {
+      if (queue.busy) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * All volume changes are sent: take over the volume reported by Roon after a short delay, in case the zone update
+   * with the final volume arrives after the request completion.
+   */
+  private scheduleVolumeReconcile() {
+    this.cancelVolumeReconcile();
+    this.volumeReconcileTimer = setTimeout(() => {
+      this.volumeReconcileTimer = undefined;
+      if (this.volumeChangePending) {
+        return;
+      }
+      this.expectedVolume.clear();
+      const volume = this.roonDriver.getDefaultZoneOutput(this.id)?.volume;
+      if (volume && volume.type !== "incremental") {
+        const percentage = calculateVolumeToPercentage(volume);
+        if (this.attributes?.[uc.MediaPlayerAttributes.Volume] !== percentage) {
+          this.roonDriver.updateEntityAttributes(this.id, { [uc.MediaPlayerAttributes.Volume]: percentage });
+        }
+      }
+    }, VOLUME_RECONCILE_DELAY_MS);
+  }
+
+  private cancelVolumeReconcile() {
+    if (this.volumeReconcileTimer !== undefined) {
+      clearTimeout(this.volumeReconcileTimer);
+      this.volumeReconcileTimer = undefined;
+    }
+  }
+
+  /**
+   * Send a coalesced volume request to Roon. Rejects on a Roon error or timeout.
+   */
+  private async sendVolumeRequest(outputId: string, how: ChangeVolumeHow, value: number): Promise<void> {
+    const transport = this.roonDriver.roonTransport;
+    if (!transport) {
+      throw new Error("ServiceUnavailable");
+    }
+    log.debug("Changing volume for output %s with %s: %s", outputId, how, value);
+    await roonCall((cb) => transport.change_volume(outputId, how, value, cb));
   }
 
   private ensureVolume(output: Output | undefined): Volume {
@@ -741,17 +885,6 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       throw new Error("ServiceUnavailable");
     }
     return v;
-  }
-
-  private async callChangeVolume(
-    output: Output,
-    how: "absolute" | "relative" | "relative_step",
-    value: number
-  ): Promise<uc.StatusCodes> {
-    log.debug("Changing volume for output '%s' with %s: %s", output.display_name, how, value);
-    return await this.transportCall("change volume", (transport, cb) =>
-      transport.change_volume(output, how, value, cb)
-    );
   }
 
   private async roonControl(control: ControlAction): Promise<uc.StatusCodes> {
