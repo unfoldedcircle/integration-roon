@@ -200,7 +200,7 @@ test("changedAttributes: no changes for identical zone attributes", (t) => {
 });
 
 test("newEntityFromZone: empty entity starts unavailable with play media actions", (t) => {
-  const entity = newEntityFromZone(createZone(undefined), createDriver(), true);
+  const entity = newEntityFromZone(createZone(undefined), createDriver());
 
   t.deepEqual(entity.attributes, {
     [uc.MediaPlayerAttributes.State]: uc.MediaPlayerStates.Unavailable,
@@ -211,7 +211,7 @@ test("newEntityFromZone: empty entity starts unavailable with play media actions
 });
 
 test("newEntityFromZone: announces the simple commands and the discrete mute features", (t) => {
-  const entity = newEntityFromZone(createZone(undefined), createDriver(), true);
+  const entity = newEntityFromZone(createZone(undefined), createDriver());
   t.deepEqual(entity.options?.[uc.MediaPlayerOptions.SimpleCommands], [
     "PLAY",
     "PAUSE",
@@ -227,7 +227,7 @@ test("newEntityFromZone: announces the simple commands and the discrete mute fea
 
 test("newEntityFromZone: entity from zone includes zone attributes and play media actions", (t) => {
   const zone = createZone({ three_line: { line1: "Title", line2: "Artist", line3: "Album" }, image_key: "img-1" });
-  const entity = newEntityFromZone(zone, createDriver());
+  const entity = newEntityFromZone(zone, createDriver(), zone);
 
   t.is(entity.attributes?.[uc.MediaPlayerAttributes.State], uc.MediaPlayerStates.Playing);
   t.is(entity.attributes?.[uc.MediaPlayerAttributes.MediaImageUrl], "http://core/image/img-1");

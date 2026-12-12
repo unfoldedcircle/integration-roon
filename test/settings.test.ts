@@ -79,6 +79,50 @@ test("Settings: an invalid file or value falls back to the default", (t) => {
   t.is(settings.volumeStep, VOLUME_STEP_AUTO);
 });
 
+test("Settings: deselected outputs are stored together with the volume step", (t) => {
+  const dir = tempDir(t);
+  const settings = new Settings(dir);
+  t.is(settings.ignoredOutputs.size, 0);
+
+  t.true(settings.setVolumeStep(3));
+  t.true(
+    settings.setIgnoredOutputs([
+      ["out-1", "zone-1"],
+      ["out-2", "out-2"]
+    ])
+  );
+  // changing one setting keeps the other
+  t.true(settings.setVolumeStep(4));
+
+  const loaded = new Settings(dir);
+  t.is(loaded.volumeStep, 4);
+  t.deepEqual(
+    [...loaded.ignoredOutputs],
+    [
+      ["out-1", "zone-1"],
+      ["out-2", "out-2"]
+    ]
+  );
+  t.true(loaded.setIgnoredOutputs([]));
+  t.is(new Settings(dir).ignoredOutputs.size, 0);
+  t.is(new Settings(dir).volumeStep, 4);
+});
+
+test("Settings: a settings file of a previous version and invalid deselected outputs are accepted", (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, "roon_settings.json");
+  fs.writeFileSync(file, '{"volume_step": 2}');
+  t.is(new Settings(dir).ignoredOutputs.size, 0);
+  t.is(new Settings(dir).volumeStep, 2);
+
+  for (const content of ['{"ignored_outputs": ["a"]}', '{"ignored_outputs": "a"}', '{"ignored_outputs": null}']) {
+    fs.writeFileSync(file, content);
+    t.is(new Settings(dir).ignoredOutputs.size, 0, content);
+  }
+  fs.writeFileSync(file, '{"ignored_outputs": {"out-1": "zone-1", "out-2": 5, "out-3": ""}}');
+  t.deepEqual([...new Settings(dir).ignoredOutputs], [["out-1", "zone-1"]]);
+});
+
 const volume = (type: string, step?: number): Volume =>
   ({ type, min: -80, max: 0, value: -40, step, is_muted: false }) as Volume;
 

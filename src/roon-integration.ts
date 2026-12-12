@@ -45,9 +45,22 @@ import {
   CORE_NOT_FOUND_TITLE,
   ENABLE_EXTENSION_MESSAGE,
   ENABLE_EXTENSION_TITLE,
+  type LanguageText,
   NOT_ENABLED_MESSAGE,
-  NOT_ENABLED_TITLE
+  NOT_ENABLED_TITLE,
+  SELECT_ZONES_LABEL,
+  SELECT_ZONES_MESSAGE,
+  SELECT_ZONES_TITLE,
+  ZONE_OFFLINE_SUFFIX
 } from "./setup-texts.js";
+import {
+  outputRecord,
+  parseSelection,
+  selectionFieldId,
+  unboundOutputs,
+  type ZoneCandidate,
+  zoneCandidates
+} from "./zone-selection.js";
 
 /** Maximum time to wait for the Roon Core pairing during setup. */
 const PAIRING_TIMEOUT_MS = 30_000;
@@ -92,6 +105,16 @@ export default class RoonDriver implements RoonDriverInterface {
   /** Group volume setting of the running setup, stored when setup completes. */
   private pendingGroupVolume: boolean | undefined;
   private setupAborted = false;
+  /** The zones offered in the running setup, and the Roon zones they were created from. */
+  private pendingSelection: { candidates: ZoneCandidate[]; zones: Zone[] } | undefined;
+  /** The current Roon zones by zone ID, as reported by the zone subscription. */
+  private readonly liveZones = new Map<string, Zone>();
+  /**
+   * Roon outputs without a configured entity which are offered to the Remote as available entities, by entity ID.
+   * They are not stored in the configuration until the Remote subscribes to them: an output which is only online
+   * from time to time, e.g. a phone running the Roon app, would otherwise stay in the list forever.
+   */
+  private readonly discoveredOutputs = new Map<string, Zone>();
   /** The Remote asked the driver to connect, and didn't ask to disconnect since. */
   private connectionRequested = false;
   /** The Remote is in standby: the Roon connection is closed on purpose. */
@@ -141,9 +164,14 @@ export default class RoonDriver implements RoonDriverInterface {
       return this.handleDriverSetupUserConfirmation(msg);
     }
 
+    if (msg instanceof uc.UserDataResponse) {
+      return this.handleDriverSetupZoneSelection(msg);
+    }
+
     if (msg instanceof uc.AbortDriverSetup) {
       log.info("Setup aborted: %s", msg.error);
       this.setupAborted = true;
+      this.pendingSelection = undefined;
       return msg;
     }
     log.error("Unknown Roon integration setup message", msg);
@@ -155,6 +183,7 @@ export default class RoonDriver implements RoonDriverInterface {
     // successfully, so the user doesn't lose the configuration if setup fails or is aborted.
     log.info("Driver setup request, reconfigure: %s", msg.reconfigure);
     this.setupAborted = false;
+    this.pendingSelection = undefined;
     this.pairingRetries = 0;
     // optional settings: missing or invalid values keep the stored setting
     this.pendingVolumeStep = parseVolumeStep(msg.setupData?.[SETUP_VOLUME_STEP]);
@@ -179,12 +208,50 @@ export default class RoonDriver implements RoonDriverInterface {
       return this.handlePairingTimeout();
     }
 
+    let zones: Zone[];
     try {
-      await this.getRoonZones();
+      zones = await this.getRoonZones();
     } catch (e) {
       log.error("Setup failed: cannot retrieve Roon zones: %s", e);
       return new uc.SetupError(uc.IntegrationSetupError.Other);
     }
+
+    // Let the user choose the zones: all configured ones, also if they are offline, and all other Roon outputs.
+    const candidates = zoneCandidates(this.configuredZones(), zones, this.settings.ignoredOutputs);
+    if (candidates.length === 0) {
+      log.info("No Roon zones found: zones are added when they become available");
+      return this.completeSetup();
+    }
+    this.pendingSelection = { candidates, zones };
+    const settings: { [key: string]: object | string }[] = [
+      { id: "info", label: SELECT_ZONES_LABEL, field: { label: { value: SELECT_ZONES_MESSAGE } } }
+    ];
+    for (const candidate of candidates) {
+      settings.push({
+        id: selectionFieldId(candidate.id),
+        label: candidate.online ? { en: candidate.name } : withSuffix(candidate.name, ZONE_OFFLINE_SUFFIX),
+        field: { checkbox: { value: candidate.selected } }
+      });
+    }
+    return new uc.RequestUserInput(SELECT_ZONES_TITLE, settings);
+  }
+
+  /**
+   * The user selected the zones: store them and create the entities.
+   */
+  private handleDriverSetupZoneSelection(msg: uc.UserDataResponse): uc.SetupAction {
+    const selection = this.pendingSelection;
+    this.pendingSelection = undefined;
+    if (!selection) {
+      log.error("Setup failed: zone selection received without a pending selection");
+      return new uc.SetupError(uc.IntegrationSetupError.Other);
+    }
+    const selected = parseSelection(selection.candidates, msg.inputValues);
+    this.applyZoneSelection(selection.candidates, selected, selection.zones);
+    return this.completeSetup();
+  }
+
+  private completeSetup(): uc.SetupAction {
     if (this.pendingVolumeStep !== undefined) {
       log.info("Volume step setting: %d (0 = automatic)", this.pendingVolumeStep);
       this.settings.setVolumeStep(this.pendingVolumeStep);
@@ -196,8 +263,65 @@ export default class RoonDriver implements RoonDriverInterface {
       this.pendingGroupVolume = undefined;
     }
     this.updateSetupDefaults();
-    // TODO let user choose which Zones to add
     return new uc.SetupComplete();
+  }
+
+  /**
+   * Store the selected zones in the configuration and update the available entities.
+   *
+   * - Selected zones are stored, also if they are offline: an offline zone is unavailable, not gone.
+   * - Zones which are not selected are removed, and their outputs are no longer offered as new entities.
+   *
+   * @param candidates The zones offered to the user.
+   * @param selected The IDs of the selected candidates.
+   * @param zones The Roon zones the candidates were created from.
+   */
+  private applyZoneSelection(candidates: ZoneCandidate[], selected: Set<string>, zones: Zone[]) {
+    const records = candidates.filter((candidate) => selected.has(candidate.id)).map((candidate) => candidate.record);
+    if (!this.config.replaceZones(records)) {
+      log.warn("Zone configuration could not be saved, it is only valid until the next restart");
+    }
+
+    // remember the entity ID of a deselected output: it gets the same ID if it is selected again later
+    const ignored = new Map(this.settings.ignoredOutputs);
+    for (const candidate of candidates) {
+      if (!candidate.outputId) {
+        continue;
+      }
+      if (selected.has(candidate.id)) {
+        ignored.delete(candidate.outputId);
+      } else {
+        ignored.set(candidate.outputId, candidate.id);
+      }
+    }
+    this.settings.setIgnoredOutputs(ignored);
+
+    for (const candidate of candidates) {
+      if (!selected.has(candidate.id)) {
+        log.info(`Zone not selected: ${candidate.name} (${candidate.id})`);
+        continue;
+      }
+      log.info(`Zone selected: ${candidate.name} (${candidate.id})${candidate.online ? "" : " - offline"}`);
+      this.discoveredOutputs.delete(candidate.id);
+      if (!this.driver.getAvailableEntities().getEntity(candidate.id)) {
+        const liveZone = zones.find((zone) => findZoneOutput(zone, candidate.outputId) !== undefined);
+        this.driver.addAvailableEntity(
+          newEntityFromZone(candidate.record, this, candidate.outputId ? liveZone : undefined)
+        );
+      }
+    }
+
+    // remove the available entities of zones which are not selected
+    for (const entityId of this.driver.getAvailableEntities().getIds()) {
+      if (!selected.has(entityId)) {
+        log.info(`Removing available entity of zone which is not selected: ${entityId}`);
+        this.driver.removeAvailableEntity(entityId);
+        this.discoveredOutputs.delete(entityId);
+      }
+    }
+
+    // outputs which appeared while the user was selecting
+    this.syncDiscoveredOutputs();
   }
 
   /**
@@ -259,7 +383,7 @@ export default class RoonDriver implements RoonDriverInterface {
     let count = 0;
     this.config.forEachZone((zone) => {
       log.info(`Creating media-player for configured zone: ${zone.display_name} (${zone.zone_id})`);
-      const entity = newEntityFromZone(zone, this, true);
+      const entity = newEntityFromZone(zone, this);
       this.driver.addAvailableEntity(entity);
       count++;
     });
@@ -319,6 +443,19 @@ export default class RoonDriver implements RoonDriverInterface {
 
   private async handleSubscribeEntities(entityIds: string[]) {
     log.debug("Subscribe entities: %s", entityIds);
+    // The Remote uses an output which was offered as a new entity: from now on it is a configured zone.
+    for (const entityId of entityIds) {
+      const record = this.discoveredOutputs.get(entityId);
+      if (record) {
+        log.info(
+          `New zone is used by the Remote, adding it to the configuration: ${record.display_name} (${entityId})`
+        );
+        this.discoveredOutputs.delete(entityId);
+        if (!this.config.updateZone(record)) {
+          log.warn("Zone configuration could not be saved, it is only valid until the next restart");
+        }
+      }
+    }
     if (!this.roonCore) {
       log.warn("Can't send entity data after subscribe: Roon core not available");
       return;
@@ -412,6 +549,7 @@ export default class RoonDriver implements RoonDriverInterface {
           data.zones_removed,
           (zoneId) => {
             log.info(`Zone removed: ${zoneId}`);
+            this.liveZones.delete(zoneId);
           },
           "Zone removed"
         );
@@ -420,6 +558,7 @@ export default class RoonDriver implements RoonDriverInterface {
           data.zones_added,
           (zone: Zone) => {
             log.info(`Zone added: ${zone.display_name}`);
+            this.liveZones.set(zone.zone_id, zone);
             this.updateMediaPlayerFromZone(zone);
           },
           "Zone added"
@@ -430,6 +569,7 @@ export default class RoonDriver implements RoonDriverInterface {
             data.zones_changed,
             (zone: Zone) => {
               log.debug(`Zone changed: ${zone.display_name}`);
+              this.liveZones.set(zone.zone_id, zone);
               this.updateMediaPlayerFromZone(zone);
             },
             "Zone changed"
@@ -466,14 +606,17 @@ export default class RoonDriver implements RoonDriverInterface {
 
         if (data.zones_removed || data.zones_added) {
           this.updateEntityAvailability();
+          this.syncDiscoveredOutputs();
         }
         break;
       }
       case "Subscribed": {
         const data = msg as SubscribeZoneSubscribed;
+        this.liveZones.clear();
         forEachSafe(
           data.zones,
           (zone) => {
+            this.liveZones.set(zone.zone_id, zone);
             if (this.updateMediaPlayerFromZone(zone)) {
               log.info(`Subscribed: ${zone.display_name}`);
             }
@@ -483,12 +626,44 @@ export default class RoonDriver implements RoonDriverInterface {
 
         // Configured entities whose output isn't part of any Roon zone are not available (e.g. endpoint offline)
         this.updateEntityAvailability();
+        this.syncDiscoveredOutputs();
         break;
       }
       case "Unsubscribed": {
         log.debug("Zone unsubscribe %s", JSON.stringify(msg));
         break;
       }
+    }
+  }
+
+  /**
+   * Offer the Roon outputs without a configured entity to the Remote as available entities, and withdraw the offer
+   * for outputs which are gone. The Remote is notified, so new zones show up without running the setup again.
+   *
+   * The entity ID of a new output is its output ID. Outputs the user deselected in the setup are not offered.
+   */
+  private syncDiscoveredOutputs() {
+    try {
+      const unbound = unboundOutputs(this.configuredZones(), this.liveZones.values(), this.settings.ignoredOutputs);
+      for (const [outputId, { output, zone }] of unbound) {
+        if (this.discoveredOutputs.has(outputId)) {
+          continue;
+        }
+        const record = outputRecord(outputId, output);
+        if (this.driver.addAvailableEntity(newEntityFromZone(record, this, zone), { notify: true })) {
+          log.info(`New Roon output offered as available entity: ${output.display_name} (${outputId})`);
+          this.discoveredOutputs.set(outputId, record);
+        }
+      }
+      for (const [entityId, record] of this.discoveredOutputs) {
+        if (!unbound.has(entityId)) {
+          log.info(`Roon output is gone, available entity removed: ${record.display_name} (${entityId})`);
+          this.discoveredOutputs.delete(entityId);
+          this.driver.removeAvailableEntity(entityId, { notify: true });
+        }
+      }
+    } catch (e) {
+      log.error("Failed to update the available entities of new Roon outputs: %o", e);
     }
   }
 
@@ -646,6 +821,8 @@ export default class RoonDriver implements RoonDriverInterface {
     this.roonCore = null;
     this.roonTransport = null;
     this.browseService = null;
+    // the outputs offered as new entities stay until the zones are known again
+    this.liveZones.clear();
     // #56 set all entities to unavailable if we are no longer paired with the Roon core
     this.driver
       .getConfiguredEntities()
@@ -658,14 +835,11 @@ export default class RoonDriver implements RoonDriverInterface {
   }
 
   /**
-   * Retrieve all Roon zones, replace the zone configuration and update the available entities.
-   *
-   * The stored configuration is only replaced if the zones could be retrieved successfully.
-   * Note: zones which are currently not available in Roon are removed from the configuration.
+   * Retrieve all current Roon zones.
    *
    * @throws Error if the Roon Core is not available or the zones cannot be retrieved.
    */
-  private async getRoonZones(): Promise<void> {
+  private async getRoonZones(): Promise<Zone[]> {
     if (this.roonCore == null) {
       throw new Error("Roon Core not available");
     }
@@ -705,26 +879,7 @@ export default class RoonDriver implements RoonDriverInterface {
       }
     });
 
-    if (!this.config.replaceZones(zones)) {
-      log.warn("Zone configuration could not be saved, it is only valid until the next restart");
-    }
-
-    const zoneIds = new Set<string>();
-    for (const zone of zones) {
-      zoneIds.add(zone.zone_id);
-      log.info(`Found available zone: ${zone.display_name} (${zone.zone_id})`);
-      if (!this.driver.getAvailableEntities().getEntity(zone.zone_id)) {
-        this.driver.addAvailableEntity(newEntityFromZone(zone, this));
-      }
-    }
-
-    // remove available entities of zones which no longer exist
-    for (const entityId of this.driver.getAvailableEntities().getIds()) {
-      if (!zoneIds.has(entityId)) {
-        log.info(`Removing available entity of zone which is no longer available: ${entityId}`);
-        this.driver.removeAvailableEntity(entityId);
-      }
-    }
+    return zones;
   }
 
   /**
@@ -862,4 +1017,15 @@ function positionAttributes(zoneAttr: uc.EntityAttributes, now: number): uc.Enti
     [uc.MediaPlayerAttributes.MediaPosition]: zoneAttr[uc.MediaPlayerAttributes.MediaPosition] ?? 0,
     [uc.MediaPlayerAttributes.MediaPositionUpdatedAt]: new Date(now).toISOString()
   };
+}
+
+/**
+ * Append a translated suffix to a name which is not translated.
+ */
+function withSuffix(name: string, suffix: LanguageText): LanguageText {
+  const text: LanguageText = {};
+  for (const [language, value] of Object.entries(suffix)) {
+    text[language] = `${name} ${value}`;
+  }
+  return text;
 }

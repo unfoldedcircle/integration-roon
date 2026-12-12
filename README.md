@@ -8,6 +8,21 @@ integration to control Roon. A standalone driver can be used for development or 
 The integration implements the UC Remote [Integration-API](https://github.com/unfoldedcircle/core-api) which
 communicates with JSON messages over WebSocket.
 
+## Zones and entities
+
+Each media-player entity controls one Roon output (a speaker or audio device). A Roon zone with several grouped outputs
+is represented by one entity per output: all of them show what the group is playing, each with its own volume.
+
+- **Setup** lists all outputs of the Roon Core. Only the selected ones get an entity. An output which is not selected
+  is not offered again until it is selected in a later setup.
+- **New outputs** which appear after the setup, e.g. a new endpoint or one that was switched off during setup, are
+  offered to the Remote as available entities without running the setup again. They are stored once they are added on
+  the Remote. An output which was never added is withdrawn when it disappears, e.g. a phone running the Roon app.
+- **Offline outputs** stay configured: the entity is unavailable until the output is back. Running the setup again
+  keeps them. To remove one, deselect it in the setup.
+- **Entity IDs**: entities created by earlier versions keep their ID, which is the ID of the Roon zone at setup time.
+  New entities use the ID of their Roon output.
+
 ## Simple commands
 
 Besides the standard media-player commands, each Roon media-player entity offers the following simple commands. They

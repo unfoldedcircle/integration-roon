@@ -15,6 +15,9 @@ _Changes in the next release_
 - Discrete `mute` and `unmute` commands, in addition to `mute_toggle`.
 - Simple commands for activity sequences and button mappings: `PLAY`, `PAUSE`, `ROON_RADIO_ON`, `ROON_RADIO_OFF`, `PAUSE_ALL`, `MUTE_ALL`, `UNMUTE_ALL`.
 - Search can be limited to media classes with the `media_classes` search filter: artist, album, track, composer and playlist. The supported classes are announced in the `search_media_classes` attribute.
+- Zone selection in the setup: all outputs of the Roon Core are listed and only the selected ones get a media-player entity. An output which is not selected is not offered again until it is selected in a later setup.
+- New Roon outputs are offered as available entities without running the setup again, e.g. a new endpoint or one that was switched off during setup. They are stored when they are added on the Remote. Requires a Remote firmware supporting the `entity_available` event; otherwise they show up the next time the available entities are loaded.
+- One entity per Roon output: the additional outputs of a zone which was grouped at setup time get their own entity. New entities use the ID of their Roon output; existing entities keep their ID.
 
 ### Changed
 
@@ -30,6 +33,7 @@ _Changes in the next release_
 
 ### Fixed
 
+- Running the setup again no longer removes zones which are offline at that moment. They stay configured and are listed as offline in the zone selection.
 - Keep the driver running on unhandled promise rejections and uncaught exceptions, and isolate errors per zone when processing Roon zone updates.
 - A failed zone retrieval during setup no longer deletes the zone configuration and crashes the driver.
 - A corrupt or empty `roon_config.json` no longer prevents the driver from starting: the file is moved to

@@ -64,6 +64,7 @@ export default class Settings {
   private readonly settingsPath: string;
   private _volumeStep = VOLUME_STEP_AUTO;
   private _groupVolume = false;
+  private _ignoredOutputs = new Map<string, string>();
 
   constructor(configDir: string) {
     this.settingsPath = path.join(configDir, SETTINGS_FILENAME);
@@ -105,6 +106,27 @@ export default class Settings {
     return this.save();
   }
 
+  /**
+   * The Roon outputs the user deselected in the setup: they don't get a media-player entity.
+   *
+   * @return The entity ID an output had when it was deselected, by output ID. The entity gets the same ID again if the
+   *         user selects the output in a later setup, so it still matches what is stored on the Remote.
+   */
+  get ignoredOutputs(): ReadonlyMap<string, string> {
+    return this._ignoredOutputs;
+  }
+
+  /**
+   * Set and persist the deselected outputs.
+   *
+   * @param outputs The entity ID by output ID.
+   * @return true if the settings were persisted, false if writing the file failed. The value is used in both cases.
+   */
+  setIgnoredOutputs(outputs: Iterable<[string, string]>): boolean {
+    this._ignoredOutputs = new Map(outputs);
+    return this.save();
+  }
+
   /** A missing or invalid settings file is not an error: the defaults are used. */
   private load() {
     if (!fs.existsSync(this.settingsPath)) {
@@ -122,6 +144,14 @@ export default class Settings {
         if (groupVolume !== undefined) {
           this._groupVolume = groupVolume;
         }
+        const ignoredOutputs = values.ignored_outputs;
+        if (ignoredOutputs && typeof ignoredOutputs === "object" && !Array.isArray(ignoredOutputs)) {
+          for (const [outputId, entityId] of Object.entries(ignoredOutputs)) {
+            if (outputId.length > 0 && typeof entityId === "string" && entityId.length > 0) {
+              this._ignoredOutputs.set(outputId, entityId);
+            }
+          }
+        }
       }
     } catch (e) {
       log.error("Failed to load settings file %s, using defaults: %s", this.settingsPath, e);
@@ -132,11 +162,12 @@ export default class Settings {
   private save(): boolean {
     const tmpPath = `${this.settingsPath}.tmp`;
     try {
-      fs.writeFileSync(
-        tmpPath,
-        JSON.stringify({ volume_step: this._volumeStep, group_volume: this._groupVolume }, null, 2),
-        "utf-8"
-      );
+      const data = {
+        volume_step: this._volumeStep,
+        group_volume: this._groupVolume,
+        ignored_outputs: Object.fromEntries(this._ignoredOutputs)
+      };
+      fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf-8");
       fs.renameSync(tmpPath, this.settingsPath);
       return true;
     } catch (e) {
