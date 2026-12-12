@@ -490,6 +490,9 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     }
     // Empty path resets the browse stack to the root
     const path = options.media_id ? splitMediaPath(options.media_id) : [];
+    // Child IDs are built on the parent path in the current format. A parent ID in the old quoted format can't be
+    // extended as is: an escaped child title would switch the whole ID to the current format and break the quoted part.
+    const parentPath = path.reduce((parent, title) => createMediaPath(parent, title), "");
 
     return this.executeBrowse(
       options,
@@ -498,7 +501,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       options.media_id,
       "browse",
       mediaTypeOverride,
-      options.media_id
+      parentPath
     );
   }
 

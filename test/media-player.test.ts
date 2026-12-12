@@ -362,6 +362,32 @@ test("browse (path mode): escapes titles and marks paths over 255 characters as 
   t.is(special?.media_id, 'Library/Albums/12\\" Remixes \\/ B-Sides');
 });
 
+test("browse (path mode): children of a parent ID in the old quoted format resolve", async (t) => {
+  const items: Item[] = [
+    { title: "Artists", item_key: "1", hint: "list" },
+    { title: "Alternative/Indie Rock", item_key: "2", hint: "list" }
+  ];
+  let requestedPath: string[] = [];
+  const player = createTestPlayer({
+    browsePathAndLoad: async (path): Promise<BrowseAndLoadResult> => {
+      requestedPath = path;
+      return { list: { level: 2, title: "Pop/Rock", count: items.length }, items };
+    }
+  });
+
+  const oldId = 'Genres/"Pop/Rock"';
+  const res = await player.browse({ media_id: oldId, stable_ids: true, paging: new uc.Paging(1, 10) });
+  t.true(res instanceof uc.BrowseResult);
+  t.deepEqual(requestedPath, ["Genres", "Pop/Rock"]);
+
+  const media = (res as uc.BrowseResult).media!;
+  // the requested ID is returned unchanged
+  t.is(media.media_id, oldId);
+  const [plain, escaped] = media.items!;
+  t.deepEqual(splitMediaPath(plain!.media_id), ["Genres", "Pop/Rock", "Artists"]);
+  t.deepEqual(splitMediaPath(escaped!.media_id), ["Genres", "Pop/Rock", "Alternative/Indie Rock"]);
+});
+
 // --- Browse and search result details -------------------------------------------------------------------------------
 
 test("browse: header items and items without item_key are not addressable and don't log a warning", async (t) => {
