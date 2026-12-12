@@ -121,3 +121,50 @@ export function calculateVolumeToPercentage(v: Volume): number {
   const percentage = ((v.value - v.min) / range) * 100;
   return Math.round(percentage);
 }
+
+/**
+ * Clamps a native volume value to the volume range and the soft limit, if present.
+ *
+ * @param {Volume} v The Roon volume object.
+ * @param {number} value The native volume value.
+ * @returns {number} The clamped value.
+ */
+export function clampVolume(v: Volume, value: number): number {
+  let max = v.max ?? value;
+  if (v.soft_limit !== undefined) {
+    max = Math.min(max, v.soft_limit);
+  }
+  const min = v.min ?? value;
+  return Math.max(min, Math.min(max, value));
+}
+
+/**
+ * Calculates the expected native volume value after a number of relative steps.
+ *
+ * Used for an optimistic volume attribute update before Roon reports the new value.
+ *
+ * @param {Volume} v The Roon volume object.
+ * @param {number} base The native volume value to start from.
+ * @param {number} steps Number of steps, positive for up, negative for down.
+ * @returns {number | undefined} The clamped native value, or `undefined` for `incremental` volume controls.
+ */
+export function calculateVolumeAfterSteps(v: Volume, base: number, steps: number): number | undefined {
+  if (v.type === "incremental") {
+    return undefined;
+  }
+  const step = v.step ?? 1.0;
+  // avoid floating point artefacts like -24.900000000000002 with fractional step sizes
+  const value = Number((base + steps * step).toFixed(6));
+  return clampVolume(v, value);
+}
+
+/**
+ * Calculates the volume percentage (0..100) of a native volume value.
+ *
+ * @param {Volume} v The Roon volume object.
+ * @param {number} value The native volume value.
+ * @returns {number} The volume percentage (0..100).
+ */
+export function calculateValueToPercentage(v: Volume, value: number): number {
+  return calculateVolumeToPercentage({ ...v, value });
+}

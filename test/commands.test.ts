@@ -55,15 +55,19 @@ function createPlayer(options: {
   browseService?: Partial<BrowseService>;
 }) {
   const { transport, calls } = createFakeTransport(options.result ?? false);
+  const attributeUpdates: uc.EntityAttributes[] = [];
   const driver: RoonDriver = {
     roonPaired: true,
     roonTransport: transport,
     browseService: (options.browseService ?? null) as BrowseService | null,
     getDefaultZoneOutput: () => options.output,
-    setEntityState: () => {}
+    setEntityState: () => {},
+    updateEntityAttributes: (_entityId, attributes) => {
+      attributeUpdates.push(attributes);
+    }
   };
   const player = new RoonMediaPlayer("zone-1", "Living Room", {}, driver);
-  return { player, calls };
+  return { player, calls, attributeUpdates, driver };
 }
 
 function output(sourceControls?: Output["source_controls"]): Output {
@@ -153,14 +157,67 @@ test("command: Roon error is not reported as Ok", async (t) => {
   const { player } = createPlayer({ result: "InvalidRequest", output: output() });
   t.is(await player.command(uc.MediaPlayerCommands.Shuffle, { shuffle: true }), uc.StatusCodes.ServerError);
   t.is(await player.command(uc.MediaPlayerCommands.MuteToggle), uc.StatusCodes.ServerError);
-  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.ServerError);
+});
+
+test("command: volume up is acknowledged without waiting for Roon", async (t) => {
+  // Roon errors of queued volume changes are only logged: the command was already acknowledged
+  const { player, calls } = createPlayer({ result: "never", output: output() });
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  // second step is held back while the first request is in flight
+  t.is(calls.length, 1);
 });
 
 test("command: volume up uses the change_volume transport call", async (t) => {
-  const { player, calls } = createPlayer({ output: output() });
+  const { player, calls, attributeUpdates } = createPlayer({ output: output() });
   t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
   t.is(calls.length, 1);
   t.is(calls[0]?.method, "change_volume");
+  t.deepEqual(calls[0]?.args, ["output-1", "relative_step", 1]);
+  // optimistic attribute update: 20 + 1 step
+  t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 21 }]);
+});
+
+test("command: volume sets an absolute value and updates the attribute", async (t) => {
+  const { player, calls, attributeUpdates } = createPlayer({ output: output() });
+  t.is(await player.command(uc.MediaPlayerCommands.Volume, { volume: 42 }), uc.StatusCodes.Ok);
+  t.deepEqual(calls[0]?.args, ["output-1", "absolute", 42]);
+  t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 42 }]);
+});
+
+test("command: incremental volume uses relative steps without attribute update", async (t) => {
+  const out = output();
+  out.volume = { type: "incremental", is_muted: false };
+  const { player, calls, attributeUpdates } = createPlayer({ output: out });
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeDown), uc.StatusCodes.Ok);
+  t.deepEqual(calls[0]?.args, ["output-1", "relative", -1]);
+  t.deepEqual(attributeUpdates, []);
+});
+
+test("command: volume steps while a request is in flight build on the expected value", async (t) => {
+  const { player, calls, attributeUpdates } = createPlayer({ result: "never", output: output() });
+  for (let i = 0; i < 3; i++) {
+    t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  }
+  t.is(calls.length, 1);
+  t.deepEqual(
+    attributeUpdates.map((a) => a[uc.MediaPlayerAttributes.Volume]),
+    [21, 22, 23]
+  );
+});
+
+test("command: volume steps are dropped when Roon is no longer paired", async (t) => {
+  const { player, calls, driver } = createPlayer({ result: "never", output: output() });
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.is(calls.length, 1);
+  (driver as { roonPaired: boolean }).roonPaired = false;
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.ServiceUnavailable);
+  (driver as { roonPaired: boolean }).roonPaired = true;
+  // the forgotten request doesn't block the queue: a new request is sent right away, without the dropped step
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeDown), uc.StatusCodes.Ok);
+  t.is(calls.length, 2);
+  t.deepEqual(calls[1]?.args, ["output-1", "relative_step", -1]);
 });
 
 test("command: volume commands without an output return ServiceUnavailable", async (t) => {
@@ -323,4 +380,16 @@ test("command on/off: Roon errors are returned, not Ok", async (t) => {
   });
   t.is(await player.command(uc.MediaPlayerCommands.On), uc.StatusCodes.ServiceUnavailable);
   t.is(await player.command(uc.MediaPlayerCommands.Off), uc.StatusCodes.ServiceUnavailable);
+});
+
+test("command: volume steps are not held back by a request sent over a previous Roon connection", async (t) => {
+  const { player, calls, driver } = createPlayer({ result: "never", output: output() });
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.is(calls.length, 1);
+  // re-paired: new transport instance
+  const fresh = createFakeTransport(false);
+  (driver as { roonTransport: RoonApiTransport | null }).roonTransport = fresh.transport;
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.is(fresh.calls.length, 1);
+  t.deepEqual(fresh.calls[0]?.args, ["output-1", "relative_step", 1]);
 });

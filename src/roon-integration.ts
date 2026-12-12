@@ -517,6 +517,14 @@ export default class RoonDriver implements RoonDriverInterface {
     });
   }
 
+  public updateEntityAttributes(entityId: string, attributes: uc.EntityAttributes) {
+    // ignore zone if it's not in our zone configuration
+    if (!this.config.hasZone(entityId)) {
+      return;
+    }
+    this.driver.getConfiguredEntities().updateEntityAttributes(entityId, attributes);
+  }
+
   async init() {
     this.roon.init_services({
       required_services: [RoonApiTransport, RoonApiBrowse],
