@@ -168,6 +168,21 @@ test("newEntityFromZone: empty entity starts unavailable with play media actions
   });
 });
 
+test("newEntityFromZone: announces the simple commands and the discrete mute features", (t) => {
+  const entity = newEntityFromZone(createZone(undefined), createDriver(), true);
+  t.deepEqual(entity.options?.[uc.MediaPlayerOptions.SimpleCommands], [
+    "PLAY",
+    "PAUSE",
+    "ROON_RADIO_ON",
+    "ROON_RADIO_OFF",
+    "PAUSE_ALL",
+    "MUTE_ALL",
+    "UNMUTE_ALL"
+  ]);
+  t.true(entity.features?.includes(uc.MediaPlayerFeatures.Mute));
+  t.true(entity.features?.includes(uc.MediaPlayerFeatures.Unmute));
+});
+
 test("newEntityFromZone: entity from zone includes zone attributes and play media actions", (t) => {
   const zone = createZone({ three_line: { line1: "Title", line2: "Artist", line3: "Album" }, image_key: "img-1" });
   const entity = newEntityFromZone(zone, createDriver());

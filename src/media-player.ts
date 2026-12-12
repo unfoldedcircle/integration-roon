@@ -55,6 +55,29 @@ const EXCLUDE_ITEMS = [
 ];
 
 /**
+ * Additional media-player commands, announced in the `simple_commands` entity option.
+ *
+ * Simple commands have no parameters and a defined result, which makes them usable in activity sequences and macros
+ * where a toggle command isn't. Names: upper case, max 20 characters, see the media-player entity documentation.
+ */
+export enum SimpleCommands {
+  /** Start playback. Unlike `play_pause` this never pauses. */
+  Play = "PLAY",
+  /** Pause playback. Unlike `play_pause` this never starts playback. */
+  Pause = "PAUSE",
+  /** Enable Roon Radio for the zone: Roon continues with similar music when the queue ends. */
+  RoonRadioOn = "ROON_RADIO_ON",
+  /** Disable Roon Radio for the zone: playback stops when the queue ends. */
+  RoonRadioOff = "ROON_RADIO_OFF",
+  /** Pause all zones of the Roon Core. */
+  PauseAll = "PAUSE_ALL",
+  /** Mute all outputs of the Roon Core. */
+  MuteAll = "MUTE_ALL",
+  /** Unmute all outputs of the Roon Core. */
+  UnmuteAll = "UNMUTE_ALL"
+}
+
+/**
  * Interface for the Roon driver that the MediaPlayer needs to interact with.
  * This avoids circular dependencies.
  */
@@ -349,6 +372,28 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
             return await this.roonDriver.browseService.playItemByPath(this.zoneOrOutputId, pathList, playAction);
           }
         }
+        case SimpleCommands.Play:
+          return await this.roonControl("play");
+
+        case SimpleCommands.Pause:
+          return await this.roonControl("pause");
+
+        case SimpleCommands.RoonRadioOn:
+        case SimpleCommands.RoonRadioOff: {
+          const autoRadio = cmdId === SimpleCommands.RoonRadioOn;
+          return await this.transportCall(cmdId, (transport, cb) =>
+            transport.change_settings(this.zoneOrOutputId, { auto_radio: autoRadio }, cb)
+          );
+        }
+        case SimpleCommands.PauseAll:
+          return await this.transportCall(cmdId, (transport, cb) => transport.pause_all(cb));
+
+        case SimpleCommands.MuteAll:
+          return await this.transportCall(cmdId, (transport, cb) => transport.mute_all("mute", cb));
+
+        case SimpleCommands.UnmuteAll:
+          return await this.transportCall(cmdId, (transport, cb) => transport.mute_all("unmute", cb));
+
         default:
           log.warn(`Unknown entity command: ${cmdId}`);
           return uc.StatusCodes.BadRequest;

@@ -15,6 +15,7 @@ import {
   getLoopMode,
   parseSeekPosition,
   RoonMediaPlayer,
+  SimpleCommands,
   VOLUME_RECONCILE_DELAY_MS,
   type RoonDriver
 } from "../src/media-player.js";
@@ -43,6 +44,8 @@ function createFakeTransport(result: string | false | "never" = false) {
     seek: handler("seek"),
     change_settings: handler("change_settings"),
     change_volume: handler("change_volume"),
+    pause_all: handler("pause_all"),
+    mute_all: handler("mute_all"),
     mute: handler("mute"),
     standby: handler("standby"),
     convenience_switch: handler("convenience_switch")
@@ -317,6 +320,54 @@ test("command: mute and unmute are sent as discrete commands, mute_toggle uses t
   const noOutput = createPlayer({});
   t.is(await noOutput.player.command(uc.MediaPlayerCommands.Mute), uc.StatusCodes.ServiceUnavailable);
   t.is(await noOutput.player.command(uc.MediaPlayerCommands.Unmute), uc.StatusCodes.ServiceUnavailable);
+});
+
+test("simple commands: names follow the simple command rules", (t) => {
+  for (const name of Object.values(SimpleCommands)) {
+    t.regex(name, /^[A-Z0-9/_.:+#*°@%()?-]{1,20}$/);
+  }
+});
+
+test("simple commands: play and pause are discrete, Roon Radio changes the zone setting", async (t) => {
+  const { player, calls } = createPlayer({ output: output() });
+  for (const cmd of [
+    SimpleCommands.Play,
+    SimpleCommands.Pause,
+    SimpleCommands.RoonRadioOn,
+    SimpleCommands.RoonRadioOff,
+    SimpleCommands.PauseAll,
+    SimpleCommands.MuteAll,
+    SimpleCommands.UnmuteAll
+  ]) {
+    t.is(await player.command(cmd), uc.StatusCodes.Ok, cmd);
+  }
+  t.deepEqual(
+    calls.map((c) => [c.method, ...c.args]),
+    [
+      ["control", "zone-1", "play"],
+      ["control", "zone-1", "pause"],
+      ["change_settings", "zone-1", { auto_radio: true }],
+      ["change_settings", "zone-1", { auto_radio: false }],
+      ["pause_all"],
+      ["mute_all", "mute"],
+      ["mute_all", "unmute"]
+    ]
+  );
+});
+
+test("simple commands: Roon errors and an unpaired Core are reported", async (t) => {
+  const failing = createPlayer({ result: "NetworkError", output: output() });
+  t.is(await failing.player.command(SimpleCommands.PauseAll), uc.StatusCodes.ServiceUnavailable);
+  t.is(await failing.player.command(SimpleCommands.RoonRadioOn), uc.StatusCodes.ServiceUnavailable);
+
+  const unpaired = createPlayer({ output: output() });
+  (unpaired.driver as { roonPaired: boolean }).roonPaired = false;
+  t.is(await unpaired.player.command(SimpleCommands.Play), uc.StatusCodes.ServiceUnavailable);
+  t.is(unpaired.calls.length, 0);
+
+  // lower case names are not simple commands
+  const { player } = createPlayer({ output: output() });
+  t.is(await player.command("pause_all"), uc.StatusCodes.BadRequest);
 });
 
 test("command: volume sets an absolute value and updates the attribute", async (t) => {
