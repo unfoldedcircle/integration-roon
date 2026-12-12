@@ -24,6 +24,7 @@ import { forEachSafe } from "./crash-guards.js";
 import { BrowseService } from "./roon-browse.js";
 import Config from "./config.js";
 import {
+  changedAttributes,
   convertImageToBase64,
   delay,
   getStandbySupport,
@@ -200,7 +201,8 @@ export default class RoonDriver implements RoonDriverInterface {
         const zone = this.roonTransport?.zone_by_zone_id(entityId);
         if (zone) {
           log.debug(`Zone data: ${JSON.stringify(zone)}`);
-          const attr = mediaPlayerAttributesFromZone(zone);
+          // Not diffed: the Remote needs the full current attribute set after subscribing.
+          const attr = { ...entity.attributes, ...this.zoneAttributes(zone) };
           this.driver.getConfiguredEntities().updateEntityAttributes(entity.id, attr);
         } else {
           // Send entity change with last known information to update UI
@@ -315,6 +317,7 @@ export default class RoonDriver implements RoonDriverInterface {
       }
       case "Subscribed": {
         const data = msg as SubscribeZoneSubscribed;
+        const roonZoneIds = new Set((Array.isArray(data.zones) ? data.zones : []).map((zone) => zone?.zone_id));
         forEachSafe(
           data.zones,
           (zone) => {
@@ -324,6 +327,14 @@ export default class RoonDriver implements RoonDriverInterface {
           },
           "Zone subscribed"
         );
+
+        // Configured zones that Roon doesn't report are not available (e.g. zone or endpoint offline)
+        this.config.forEachZone((zone) => {
+          if (!roonZoneIds.has(zone.zone_id)) {
+            log.info(`Configured zone not available in Roon: ${zone.display_name} (${zone.zone_id})`);
+            this.setEntityState(zone.zone_id, uc.MediaPlayerStates.Unavailable);
+          }
+        });
         break;
       }
       case "Unsubscribed": {
@@ -351,26 +362,25 @@ export default class RoonDriver implements RoonDriverInterface {
       log.info(`Configured entity not found, not updating: ${zone.display_name}`);
       return false;
     }
-    const attr = mediaPlayerAttributesFromZone(zone);
-    if (zone.now_playing) {
-      if (!zone.now_playing.image_key) {
-        attr[uc.MediaPlayerAttributes.MediaImageUrl] = "";
-      } else {
-        const image = this.browseService?.buildImageUrl(zone.now_playing.image_key);
-        if (image) {
-          this.driver.getConfiguredEntities().updateEntityAttributes(zone.zone_id, {
-            [uc.MediaPlayerAttributes.MediaImageUrl]: image
-          });
-        }
-      }
-    }
-
     const entity = this.driver.getConfiguredEntities().getEntity(zone.zone_id) as RoonMediaPlayer;
-    if (entity) {
-      entity.updateStandbySupport(getStandbySupport(zone));
+    if (!entity) {
+      return false;
     }
+    entity.updateStandbySupport(getStandbySupport(zone));
 
+    // only send attributes that changed: one event per zone change, none if nothing changed
+    const attr = changedAttributes(entity.attributes, this.zoneAttributes(zone));
+    if (Object.keys(attr).length === 0) {
+      return true;
+    }
     return this.driver.getConfiguredEntities().updateEntityAttributes(zone.zone_id, attr);
+  }
+
+  /**
+   * Build the complete media-player attribute set for the given zone, including the artwork URL.
+   */
+  private zoneAttributes(zone: Zone): uc.EntityAttributes {
+    return mediaPlayerAttributesFromZone(zone, (imageKey) => this.browseService?.buildImageUrl(imageKey));
   }
 
   private async handleRoonCorePaired(core: Core) {
