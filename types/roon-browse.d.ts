@@ -244,7 +244,8 @@ declare module "node-roon-api-browse" {
    * Load result body
    */
   export interface RoonApiBrowseLoadResponse {
-    items: Item[];
+    /** Not always present, e.g. missing for empty lists. */
+    items?: Item[];
     offset: number;
     list: List;
   }

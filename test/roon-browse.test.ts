@@ -3,14 +3,17 @@ import * as uc from "@unfoldedcircle/integration-api";
 import type RoonApiBrowse from "node-roon-api-browse";
 import type {
   Item,
+  List,
   RoonApiBrowseLoadOptions,
+  RoonApiBrowseLoadResponse,
   RoonApiBrowseOptions,
   RoonApiBrowseResponse,
   RoonBrowseCallback,
   RoonLoadCallback
 } from "node-roon-api-browse";
-import { BrowseService, PATH_SESSION_KEY } from "../src/roon-browse.js";
+import { type BrowseAndLoadResult, BrowseService, PATH_SESSION_KEY } from "../src/roon-browse.js";
 import { RoonMediaPlayer, type RoonDriver } from "../src/media-player.js";
+import { splitMediaPath } from "../src/util.js";
 
 const NO_ERROR: string | false = false;
 const INVALID_ITEM_KEY: string | false = "InvalidItemKey";
@@ -64,13 +67,16 @@ class FakeRoonBrowse {
   readonly hangOn = new Set<string>();
   private keyCounter = 0;
 
-  constructor(private delayMs = 5) {}
+  constructor(
+    private delayMs = 5,
+    private tree: Node = TREE
+  ) {}
 
   private session(hierarchy: string, multiSessionKey?: string): [string, Session] {
     const name = `${hierarchy}|${multiSessionKey ?? ""}`;
     let session = this.sessions.get(name);
     if (!session) {
-      session = { stack: [hierarchy === "search" ? list("Search", []) : TREE], keys: new Map() };
+      session = { stack: [hierarchy === "search" ? list("Search", []) : this.tree], keys: new Map() };
       this.sessions.set(name, session);
     }
     return [name, session];
@@ -138,7 +144,7 @@ class FakeRoonBrowse {
     return new Promise((resolve) => {
       this.browse({ hierarchy: "browse", pop_all: true }, () => {
         this.load({ hierarchy: "browse", offset: 0, count: 100 }, (_err, result) => {
-          resolve(new Map(result.items.map((i) => [i.title, i.item_key!])));
+          resolve(new Map((result.items ?? []).map((i) => [i.title, i.item_key!])));
         });
       });
     });
@@ -178,7 +184,7 @@ test("fake browse API: unserialized parallel browse + load returns the wrong chi
     new Promise<string[]>((resolve) => {
       fake.browse({ hierarchy: "browse", item_key: key }, () => {
         fake.load({ hierarchy: "browse", offset: 0, count: 100 }, (_err, result) =>
-          resolve(result.items.map((i) => i.title))
+          resolve((result.items ?? []).map((i) => i.title))
         );
       });
     });
@@ -322,8 +328,8 @@ test("playItemById plays a search result in the default session", async (t) => {
   const fake = new FakeRoonBrowse();
   const service = createService(fake);
   const results = await service.fullTextSearch("bar", 0, 10);
-  t.true(Array.isArray(results));
-  const first = (results as Item[])[0]!;
+  t.false(typeof results === "number");
+  const first = (results as BrowseAndLoadResult).items[0]!;
 
   t.is(await service.playItemById("zone-1", first.item_key!, "search"), uc.StatusCodes.Ok);
   t.deepEqual(fake.executed, [{ session: "search|", zone: "zone-1", title: "Play Now" }]);
@@ -418,4 +424,128 @@ test("RoonMediaPlayer.browse and search: never throw on invalid options", async 
     const res = await player.search({ query: "foo", stable_ids: true } as unknown as uc.SearchOptions);
     t.is(typeof res, "number");
   });
+});
+
+// --- Path-based media IDs and result details ------------------------------------------------------------------------
+
+test("path-based media IDs with special characters can be browsed and played", async (t) => {
+  const titles = ["Pop/Rock", '12" Remixes', '"Heroes"', "AC\\DC", " Spaces ", 'A/"B"\\C/'];
+  const tree = list("Explore", [list("Playlists", titles.map(playable))]);
+  const fake = new FakeRoonBrowse(1, tree);
+  const service = createService(fake);
+  const player = createPlayer(service);
+
+  const res = (await player.browse({
+    media_id: "Playlists",
+    stable_ids: true,
+    paging: new uc.Paging(1, 100)
+  })) as uc.BrowseResult;
+  const items = res.media!.items!;
+  t.is(items.length, titles.length);
+
+  for (const [i, item] of items.entries()) {
+    const title = titles[i]!;
+    t.deepEqual(splitMediaPath(item.media_id), ["Playlists", title], title);
+
+    const sub = await player.browse({ media_id: item.media_id, stable_ids: true, paging: new uc.Paging(1, 100) });
+    t.true(sub instanceof uc.BrowseResult, title);
+    t.is((sub as uc.BrowseResult).media?.title, title.trim());
+
+    t.is(await service.playItemByPath("zone-1", splitMediaPath(item.media_id)), uc.StatusCodes.Ok, title);
+  }
+  t.is(fake.executed.length, titles.length);
+});
+
+/** Browse API stub with fixed responses. */
+function stubService(
+  browseList: List,
+  loadResponse: (opts: RoonApiBrowseLoadOptions) => Partial<RoonApiBrowseLoadResponse>
+): BrowseService {
+  const api = {
+    browse: (_opts: RoonApiBrowseOptions, cb: RoonBrowseCallback) =>
+      setImmediate(() => cb(NO_ERROR, { action: "list", list: browseList })),
+    load: (opts: RoonApiBrowseLoadOptions, cb: RoonLoadCallback) =>
+      setImmediate(() =>
+        cb(NO_ERROR, { offset: opts.offset ?? 0, list: browseList, ...loadResponse(opts) } as RoonApiBrowseLoadResponse)
+      )
+  };
+  return new BrowseService(api as unknown as RoonApiBrowse, { scale: "fit" }, "127.0.0.1", 9330);
+}
+
+test("missing items in a load response are handled as an empty list", async (t) => {
+  const service = stubService({ level: 1, title: "Empty", count: 0 }, () => ({}));
+  const player = createPlayer(service);
+
+  const res = await player.browse({ media_id: "1:0", stable_ids: false, paging: new uc.Paging(1, 10) });
+  t.true(res instanceof uc.BrowseResult);
+  t.deepEqual((res as uc.BrowseResult).media?.items, []);
+
+  const pathRes = await player.browse({ stable_ids: true, paging: new uc.Paging(1, 10) });
+  t.true(pathRes instanceof uc.BrowseResult);
+  t.deepEqual((pathRes as uc.BrowseResult).media?.items, []);
+
+  const searchRes = await player.search({ query: "foo", stable_ids: false, paging: new uc.Paging(1, 10) });
+  t.true(searchRes instanceof uc.SearchResult);
+  t.deepEqual((searchRes as uc.SearchResult).media, []);
+
+  t.is(await service.resolveMediaKeyFromPath(["Library"], "browse"), uc.StatusCodes.NotFound);
+  t.is(await service.playItemByPath("zone-1", ["Library"]), uc.StatusCodes.NotFound);
+  t.is(await service.playItemById("zone-1", "1:0"), uc.StatusCodes.NotFound);
+});
+
+test("search without hits returns an empty result", async (t) => {
+  // Roon returns a single display-only item
+  for (const noResults of [
+    { title: "No Results" },
+    { title: "No Results", hint: null },
+    { title: "No Results", hint: "header" }
+  ]) {
+    const service = stubService({ level: 0, title: "Search", count: 1 }, () => ({ items: [noResults as Item] }));
+    const player = createPlayer(service);
+
+    const res = await player.search({ query: "xyzzy", stable_ids: false, paging: new uc.Paging(1, 10) });
+    t.true(res instanceof uc.SearchResult);
+    const result = res as uc.SearchResult;
+    t.deepEqual(result.media, []);
+    t.is(result.pagination.limit, 0);
+    t.is(result.pagination.count, 0);
+  }
+});
+
+test("search with a single hit returns it", async (t) => {
+  const hit: Item = { title: "Harvest", item_key: "5:0", hint: "list" };
+  const service = stubService({ level: 0, title: "Search", count: 1 }, () => ({ items: [hit] }));
+  const player = createPlayer(service);
+
+  const res = (await player.search({
+    query: "harvest",
+    stable_ids: false,
+    paging: new uc.Paging(1, 10)
+  })) as uc.SearchResult;
+  t.is(res.media.length, 1);
+  t.is(res.media[0]?.media_id, "5:0");
+  t.is(res.media[0]?.can_play, true);
+  t.is(res.pagination.count, 1);
+});
+
+test("search pagination: returned items and total count from the search list header", async (t) => {
+  const total = 25;
+  const service = stubService({ level: 0, title: "Search", count: total }, (opts) => ({
+    items: Array.from({ length: Math.max(0, Math.min(opts.count ?? 100, total - (opts.offset ?? 0))) }, (_, i) => ({
+      title: `Result ${(opts.offset ?? 0) + i}`,
+      item_key: `${(opts.offset ?? 0) + i}`,
+      hint: "list" as const
+    }))
+  }));
+  const player = createPlayer(service);
+
+  const page1 = (await player.search({ query: "r", paging: new uc.Paging(1, 10) })) as uc.SearchResult;
+  t.is(page1.media.length, 10);
+  t.is(page1.media[0]?.title, "Result 0");
+  t.deepEqual([page1.pagination.page, page1.pagination.limit, page1.pagination.count], [1, 10, total]);
+
+  const page3 = (await player.search({ query: "r", paging: new uc.Paging(3, 10) })) as uc.SearchResult;
+  t.is(page3.media.length, 5);
+  t.is(page3.media[0]?.title, "Result 20");
+  t.deepEqual([page3.pagination.page, page3.pagination.limit, page3.pagination.count], [3, 5, total]);
 });
