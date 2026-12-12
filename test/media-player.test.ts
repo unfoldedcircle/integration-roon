@@ -1,8 +1,8 @@
 import test from "ava";
 import * as uc from "@unfoldedcircle/integration-api";
 import { displayTitle, optionalText, RoonMediaPlayer, truncate, type RoonDriver } from "../src/media-player.js";
-import type { BrowseService } from "../src/roon-browse.js";
-import type { Item, RoonApiBrowseLoadResponse, RoonApiBrowseResponse } from "node-roon-api-browse";
+import type { BrowseAndLoadResult, BrowseService } from "../src/roon-browse.js";
+import type { Item } from "node-roon-api-browse";
 
 function createTestPlayer(browseServicePartial: Partial<BrowseService>): RoonMediaPlayer {
   const driver: RoonDriver = {
@@ -42,23 +42,14 @@ test("browse (item_key mode): handles empty and whitespace titles on header and 
   ];
 
   const player = createTestPlayer({
-    browse: async (): Promise<RoonApiBrowseResponse> => ({
-      action: "list",
+    browseAndLoad: async (): Promise<BrowseAndLoadResult> => ({
       list: {
         level: 2,
         title: "",
         subtitle: "Unknown Artist",
         count: items.length
-      }
-    }),
-    load: async (): Promise<RoonApiBrowseLoadResponse> => ({
-      items,
-      offset: 0,
-      list: {
-        level: 2,
-        title: "",
-        count: items.length
-      }
+      },
+      items
     })
   });
 
@@ -116,23 +107,13 @@ test("browse (path mode at root and subpath): marks empty and whitespace titles 
   ];
 
   const player = createTestPlayer({
-    resolveMediaKeyFromPath: async () => "123:0",
-    browse: async (): Promise<RoonApiBrowseResponse> => ({
-      action: "list",
+    browsePathAndLoad: async (): Promise<BrowseAndLoadResult> => ({
       list: {
         level: 2,
         title: "Albums",
         count: items.length
-      }
-    }),
-    load: async (): Promise<RoonApiBrowseLoadResponse> => ({
-      items,
-      offset: 0,
-      list: {
-        level: 2,
-        title: "Albums",
-        count: items.length
-      }
+      },
+      items
     })
   });
 
@@ -221,8 +202,7 @@ test("browse: omits empty and null subtitles (issue #829 My Live Radio)", async 
   const list = { level: 1, title: "My Live Radio", subtitle: "", count: items.length };
 
   const player = createTestPlayer({
-    browse: async (): Promise<RoonApiBrowseResponse> => ({ action: "list", list }),
-    load: async (): Promise<RoonApiBrowseLoadResponse> => ({ items, offset: 0, list })
+    browseAndLoad: async (): Promise<BrowseAndLoadResult> => ({ list, items })
   });
 
   const res = await player.browse({ media_id: "39:2", stable_ids: false, paging: new uc.Paging(1, 20) });
@@ -267,8 +247,7 @@ test("browse: cuts long title and subtitle to 255 characters", async (t) => {
   const list = { level: 1, title: long, subtitle: long, count: items.length };
 
   const player = createTestPlayer({
-    browse: async (): Promise<RoonApiBrowseResponse> => ({ action: "list", list }),
-    load: async (): Promise<RoonApiBrowseLoadResponse> => ({ items, offset: 0, list })
+    browseAndLoad: async (): Promise<BrowseAndLoadResult> => ({ list, items })
   });
 
   const res = await player.browse({ media_id: "1", stable_ids: false, paging: new uc.Paging(1, 20) });

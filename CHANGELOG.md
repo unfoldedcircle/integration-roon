@@ -18,6 +18,10 @@ _Changes in the next release_
 - Reconfiguring the integration keeps the existing configuration until the new setup completed successfully.
   Setup waits up to 30 seconds for the Roon pairing instead of a fixed 3 seconds, and available entities of zones that no
   longer exist are removed ([#118](https://github.com/unfoldedcircle/integration-roon/pull/118)).
+- Concurrent media browse, search and play requests no longer mix up their results or play the wrong item. Roon browse
+  operations are serialized, path-based operations use their own Roon browse session, and a Roon browse request times
+  out after 10 seconds.
+- Media browse and search requests with an invalid `media_id` return an error instead of crashing the driver.
 
 ---
 

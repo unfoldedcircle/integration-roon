@@ -13,7 +13,7 @@ import log from "./loggers.js";
 import type { ControlAction, LoopSetting, Output, Volume } from "node-roon-api";
 import RoonApiTransport from "node-roon-api-transport";
 import type { Item, RoonApiBrowseHierarchy, RoonApiBrowseOptions } from "node-roon-api-browse";
-import type { BrowseService } from "./roon-browse.js";
+import type { BrowseAndLoadResult, BrowseService } from "./roon-browse.js";
 import { mapRoonErrorToStatusCode, splitMediaPath } from "./util.js";
 import {
   calculateVolumeAbsolute,
@@ -341,18 +341,29 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
   }
 
   async search(search: uc.SearchOptions): Promise<uc.StatusCodes | uc.SearchResult> {
-    log.debug(`Media search: ${JSON.stringify(search)}`);
-
-    // Roon searching is a PITA. Anyone know how to get an item path back?
-    if (search.stable_ids === true) {
-      log.warn(`Stable IDs are not supported for media search: returning empty result`);
-      return new SearchResult([], new uc.Pagination(search.paging.page, search.paging.limit, 0));
-    }
-    if (search.media_id || search.media_type) {
-      log.warn(`Media ID and type are not supported for media search`);
-    }
-
+    // Must never throw: an exception would become an unhandled promise rejection in the integration library.
     try {
+      log.debug(`Media search: ${JSON.stringify(search)}`);
+
+      if (search.media_id !== undefined && search.media_id !== null && typeof search.media_id !== "string") {
+        log.warn(`Invalid media_id in search request: ${typeof search.media_id}`);
+        return uc.StatusCodes.BadRequest;
+      }
+
+      // Roon searching is a PITA. Anyone know how to get an item path back?
+      if (search.stable_ids === true) {
+        log.warn(`Stable IDs are not supported for media search: returning empty result`);
+        return new SearchResult([], new uc.Pagination(search.paging.page, search.paging.limit, 0));
+      }
+      if (search.media_id || search.media_type) {
+        log.warn(`Media ID and type are not supported for media search`);
+      }
+
+      if (typeof search.query !== "string") {
+        log.warn(`Invalid query in search request: ${typeof search.query}`);
+        return uc.StatusCodes.BadRequest;
+      }
+
       if (!this.roonDriver.browseService) {
         return uc.StatusCodes.ServiceUnavailable;
       }
@@ -378,13 +389,24 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
   }
 
   async browse(options: uc.BrowseOptions): Promise<uc.StatusCodes | uc.BrowseResult> {
-    log.debug(`browse: ${JSON.stringify(options)}`);
+    // Must never throw: an exception would become an unhandled promise rejection in the integration library.
+    try {
+      log.debug(`browse: ${JSON.stringify(options)}`);
 
-    // Roon search does not support stable IDs
-    if (options.stable_ids === true && options.media_type !== "search") {
-      return await this.browseByPath(options);
-    } else {
-      return await this.browseByItemKey(options);
+      if (options.media_id !== undefined && options.media_id !== null && typeof options.media_id !== "string") {
+        log.warn(`Invalid media_id in browse request: ${typeof options.media_id}`);
+        return uc.StatusCodes.BadRequest;
+      }
+
+      // Roon search does not support stable IDs
+      if (options.stable_ids === true && options.media_type !== "search") {
+        return await this.browseByPath(options);
+      } else {
+        return await this.browseByItemKey(options);
+      }
+    } catch (e: unknown) {
+      log.error(`Error browsing: ${e}`);
+      return mapRoonErrorToStatusCode(e);
     }
   }
 
@@ -427,7 +449,14 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       contentId = options.media_id;
     }
 
-    return this.executeBrowse(options, browseOptions, contentId, mediaTypeOverride);
+    const browseService = this.roonDriver.browseService;
+    return this.executeBrowse(
+      options,
+      () => browseService.browseAndLoad(browseOptions, options.paging.offset, options.paging.limit),
+      JSON.stringify(browseOptions),
+      contentId,
+      mediaTypeOverride
+    );
   }
 
   /**
@@ -447,38 +476,31 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       return uc.StatusCodes.ServiceUnavailable;
     }
 
-    let browseOptions: RoonApiBrowseOptions;
-    const hierarchy = "browse";
+    const browseService = this.roonDriver.browseService;
     const mediaTypeOverride = "path";
 
     if (!options.media_id) {
-      // Reset browse stack to root
-      browseOptions = {
-        hierarchy,
-        pop_all: true
-        // zone_or_output_id: this.id // zone is not required for browsing
-      };
       options.media_id = ""; // empty path means root
-    } else {
-      const path = splitMediaPath(options.media_id);
-      const resolved = await this.roonDriver.browseService.resolveMediaKeyFromPath(path, hierarchy);
-      if (typeof resolved !== "string") {
-        return resolved;
-      }
-      browseOptions = {
-        hierarchy,
-        item_key: resolved
-      };
     }
+    // Empty path resets the browse stack to the root
+    const path = options.media_id ? splitMediaPath(options.media_id) : [];
 
-    return this.executeBrowse(options, browseOptions, options.media_id, mediaTypeOverride, options.media_id);
+    return this.executeBrowse(
+      options,
+      () => browseService.browsePathAndLoad(path, options.paging.offset, options.paging.limit),
+      JSON.stringify(path),
+      options.media_id,
+      mediaTypeOverride,
+      options.media_id
+    );
   }
 
   /**
-   * Internal helper to execute a browse and load command.
+   * Internal helper to execute a browse and load command and convert the result.
    *
    * @param options UC browse options.
-   * @param browseOptions Roon browse options.
+   * @param browseAndLoad Function performing the Roon browse and load operation.
+   * @param target Description of the browse target for logging.
    * @param contentId The content ID for the resulting browse item.
    * @param mediaType Optional media type override.
    * @param mediaPath Optional media path for path-based browsing.
@@ -486,42 +508,30 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
    */
   private async executeBrowse(
     options: uc.BrowseOptions,
-    browseOptions: RoonApiBrowseOptions,
+    browseAndLoad: () => Promise<BrowseAndLoadResult | uc.StatusCodes>,
+    target: string,
     contentId: string,
     mediaType?: MediaContentType,
     mediaPath?: string
   ): Promise<uc.StatusCodes | uc.BrowseResult> {
-    if (!this.roonDriver.browseService) {
+    const browseService = this.roonDriver.browseService;
+    if (!browseService) {
       log.warn(`Browse service not available`);
       return uc.StatusCodes.ServiceUnavailable;
     }
 
-    const hierarchy = browseOptions.hierarchy;
-    const browseService = this.roonDriver.browseService;
-
     try {
-      const resultHeader = await browseService.browse(browseOptions);
-
-      if (resultHeader.action !== "list" || !resultHeader.list) {
-        throw new Error(`Unexpected response from root browse. Action: ${resultHeader.action}`);
+      const result = await browseAndLoad();
+      if (typeof result === "number") {
+        return result;
       }
 
-      log.debug(`Browse result header: ${JSON.stringify(resultHeader)}`);
-
-      const header = resultHeader.list;
+      const header = result.list;
       let totalCount = header.count;
       const title = displayTitle(header.title);
 
-      const loadResult = await browseService.load({
-        hierarchy,
-        offset: options.paging.offset,
-        count: options.paging.limit
-      });
-
-      log.debug(`Browse result detail: ${JSON.stringify(loadResult)}`);
-
-      const children = this.convertItems(loadResult.items, {
-        listImageId: resultHeader.list.image_key,
+      const children = this.convertItems(result.items, {
+        listImageId: header.image_key,
         mediaType,
         mediaPath
       });
@@ -530,8 +540,8 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         media_class: KnownMediaClass.Directory,
         media_type: mediaType,
         can_browse: children.length > 0,
-        thumbnail: resultHeader.list.image_key
-          ? optionalText(browseService.buildImageUrl(resultHeader.list.image_key), MAX_THUMBNAIL_LENGTH)
+        thumbnail: header.image_key
+          ? optionalText(browseService.buildImageUrl(header.image_key), MAX_THUMBNAIL_LENGTH)
           : undefined,
         items: children
       });
@@ -543,7 +553,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
 
       return uc.BrowseResult.fromPaging(browseItem, options.paging, totalCount);
     } catch (e: unknown) {
-      log.error(`Error browsing ${JSON.stringify(browseOptions)}: ${e}`);
+      log.error(`Error browsing ${target}: ${e}`);
       return mapRoonErrorToStatusCode(e);
     }
   }

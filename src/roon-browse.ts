@@ -1,6 +1,7 @@
 import RoonApiBrowse from "node-roon-api-browse";
 import type {
   Item,
+  List,
   RoonApiBrowseHierarchy,
   RoonApiBrowseLoadOptions,
   RoonApiBrowseLoadResponse,
@@ -14,36 +15,151 @@ import { mapRoonErrorToStatusCode } from "./util.js";
 
 const PAGE_SIZE = 100;
 
+/** Default timeout for a single Roon browse or load request. */
+export const BROWSE_REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * Roon browse session used for path-based operations.
+ *
+ * Path resolution always starts with `pop_all`. Running it in its own session keeps the browse position and the
+ * item keys of the interactive (default) session intact. Item keys are only valid in the session that returned them,
+ * so key-based operations must stay in the default session.
+ */
+export const PATH_SESSION_KEY = "uc-path";
+
+/** Result of a browse operation followed by loading the items of the resulting list. */
+export interface BrowseAndLoadResult {
+  list: List;
+  items: Item[];
+}
+
+/**
+ * Wrap a callback based Roon request in a promise that is rejected if the callback is not called in time.
+ *
+ * A late callback after the timeout is ignored.
+ */
+function roonRequest<T>(invoke: (cb: (err: string | false, result: T) => void) => void, timeoutMs: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Timeout")), timeoutMs);
+    try {
+      invoke((err, result) => {
+        clearTimeout(timer);
+        if (err) {
+          reject(new Error(err));
+        } else {
+          resolve(result);
+        }
+      });
+    } catch (e: unknown) {
+      clearTimeout(timer);
+      reject(e);
+    }
+  });
+}
+
+/**
+ * Wrapper around the Roon browse API.
+ *
+ * The Roon browse API is stateful: `browse` moves a cursor in a server-side session and `load` reads from wherever the
+ * cursor is. All multi-step operations therefore run exclusively, one after the other, so that concurrent requests
+ * can't move the cursor of each other.
+ */
 export class BrowseService {
+  private queue: Promise<unknown> = Promise.resolve();
+
   constructor(
     private browseApi: RoonApiBrowse,
     private imageConfig: RoonImageOptions,
     private coreIp: string,
-    private roonPort: number
+    private roonPort: number,
+    private requestTimeoutMs: number = BROWSE_REQUEST_TIMEOUT_MS
   ) {}
 
-  browse(opts: RoonApiBrowseOptions): Promise<RoonApiBrowseResponse> {
-    return new Promise((resolve, reject) => {
-      this.browseApi.browse(opts, (err, result) => {
-        if (err) {
-          reject(new Error(err));
-          return;
+  /**
+   * Run the given operation after all previously queued operations have finished.
+   *
+   * Not re-entrant: an exclusive operation must not call another exclusive public method, use the internal helpers.
+   */
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Single Roon browse request. Not serialized: only use within an exclusive operation.
+   */
+  private browse(opts: RoonApiBrowseOptions): Promise<RoonApiBrowseResponse> {
+    return roonRequest((cb) => this.browseApi.browse(opts, cb), this.requestTimeoutMs);
+  }
+
+  /**
+   * Single Roon load request. Not serialized: only use within an exclusive operation.
+   */
+  private load(opts: RoonApiBrowseLoadOptions): Promise<RoonApiBrowseLoadResponse> {
+    return roonRequest((cb) => this.browseApi.load(opts, cb), this.requestTimeoutMs);
+  }
+
+  /**
+   * Browse to a list in the default session and load a page of its items.
+   *
+   * @param opts Roon browse options, e.g. an `item_key` or `pop_all` to go to the root.
+   * @param offset Offset of the first item to load, 0-based.
+   * @param count Number of items to load.
+   * @throws Error if Roon returns an error, the request times out or the browse operation doesn't return a list.
+   */
+  browseAndLoad(opts: RoonApiBrowseOptions, offset: number, count: number): Promise<BrowseAndLoadResult> {
+    return this.exclusive(() => this.browseAndLoadInternal(opts, offset, count));
+  }
+
+  /**
+   * Browse to a list identified by a path of item titles and load a page of its items.
+   *
+   * Runs in the dedicated path session.
+   *
+   * @param path The path to browse. An empty path is the root of the `browse` hierarchy.
+   * @param offset Offset of the first item to load, 0-based.
+   * @param count Number of items to load.
+   * @returns The list and items, or a status code if the path could not be resolved.
+   * @throws Error if Roon returns an error, the request times out or the browse operation doesn't return a list.
+   */
+  browsePathAndLoad(path: string[], offset: number, count: number): Promise<BrowseAndLoadResult | StatusCodes> {
+    return this.exclusive(async () => {
+      const hierarchy = "browse";
+      let opts: RoonApiBrowseOptions;
+      if (path.length === 0) {
+        opts = { hierarchy, multi_session_key: PATH_SESSION_KEY, pop_all: true };
+      } else {
+        const resolved = await this.resolvePath(path, hierarchy, PATH_SESSION_KEY);
+        if (typeof resolved !== "string") {
+          return resolved;
         }
-        resolve(result);
-      });
+        opts = { hierarchy, multi_session_key: PATH_SESSION_KEY, item_key: resolved };
+      }
+      return this.browseAndLoadInternal(opts, offset, count);
     });
   }
 
-  load(opts: RoonApiBrowseLoadOptions): Promise<RoonApiBrowseLoadResponse> {
-    return new Promise((resolve, reject) => {
-      this.browseApi.load(opts, (err, result) => {
-        if (err) {
-          reject(new Error(err));
-          return;
-        }
-        resolve(result);
-      });
+  private async browseAndLoadInternal(
+    opts: RoonApiBrowseOptions,
+    offset: number,
+    count: number
+  ): Promise<BrowseAndLoadResult> {
+    const header = await this.browse(opts);
+    if (header.action !== "list" || !header.list) {
+      throw new Error(`Unexpected browse response. Action: ${header.action}`);
+    }
+    log.debug(`Browse result header: ${JSON.stringify(header)}`);
+
+    const loadResult = await this.load({
+      hierarchy: opts.hierarchy,
+      multi_session_key: opts.multi_session_key,
+      offset,
+      count
     });
+    log.debug(`Browse result detail: ${JSON.stringify(loadResult)}`);
+
+    return { list: header.list, items: loadResult.items ?? [] };
   }
 
   /**
@@ -53,16 +169,32 @@ export class BrowseService {
    * @param {RoonApiBrowseHierarchy} hierarchy - The hierarchy to search in.
    * @param {string} [zoneId] - Optional zone ID.
    * @returns {Promise<string | StatusCodes>} - The resolved media key or a status code.
+   *          The media key is only valid in the path browse session (multi_session_key {@link PATH_SESSION_KEY}).
    */
-  async resolveMediaKeyFromPath(
+  resolveMediaKeyFromPath(
     path: string[],
     hierarchy: RoonApiBrowseHierarchy,
+    zoneId?: string
+  ): Promise<string | StatusCodes> {
+    return this.exclusive(() => this.resolvePath(path, hierarchy, PATH_SESSION_KEY, zoneId));
+  }
+
+  /**
+   * Resolve a media key from a path. Not serialized: only use within an exclusive operation.
+   *
+   * The returned item key is only valid in the given browse session!
+   */
+  private async resolvePath(
+    path: string[],
+    hierarchy: RoonApiBrowseHierarchy,
+    multiSessionKey: string | undefined,
     zoneId?: string
   ): Promise<string | StatusCodes> {
     try {
       let totalCount = 0;
       let browseOptions: RoonApiBrowseOptions = {
         hierarchy,
+        multi_session_key: multiSessionKey,
         pop_all: true,
         zone_or_output_id: zoneId
       };
@@ -84,6 +216,7 @@ export class BrowseService {
         while (searched < totalCount && !found) {
           const loadResult = await this.load({
             hierarchy,
+            multi_session_key: multiSessionKey,
             offset: searched,
             count: PAGE_SIZE
           });
@@ -124,6 +257,7 @@ export class BrowseService {
         // Browse into the found item
         browseOptions = {
           hierarchy,
+          multi_session_key: multiSessionKey,
           item_key: found.item_key,
           zone_or_output_id: zoneId
         };
@@ -169,10 +303,15 @@ export class BrowseService {
    * - `StatusCodes.ServiceUnavailable` if the browse service is not available.
    * - `StatusCodes.ServerError` if an unexpected error occurs during the operation.
    */
-  async playItemById(
+  playItemById(zoneId: string, mediaId: string, hierarchy: RoonApiBrowseHierarchy = "browse"): Promise<StatusCodes> {
+    // Item keys are only valid in the session they were returned from: use the default session.
+    return this.exclusive(() => this.playItemByIdInternal(zoneId, mediaId, hierarchy));
+  }
+
+  private async playItemByIdInternal(
     zoneId: string,
     mediaId: string,
-    hierarchy: RoonApiBrowseHierarchy = "browse"
+    hierarchy: RoonApiBrowseHierarchy
   ): Promise<StatusCodes> {
     log.info(`Playing item by ID: ${mediaId}`);
     try {
@@ -295,11 +434,17 @@ export class BrowseService {
    * - `StatusCodes.ServiceUnavailable` if the browse service is not available.
    * - `StatusCodes.ServerError` if an unexpected error occurs during the operation.
    */
-  async playItemByPath(zoneId: string, path: string[], action?: string): Promise<StatusCodes> {
+  playItemByPath(zoneId: string, path: string[], action?: string): Promise<StatusCodes> {
+    return this.exclusive(() => this.playItemByPathInternal(zoneId, path, action));
+  }
+
+  private async playItemByPathInternal(zoneId: string, path: string[], action?: string): Promise<StatusCodes> {
     log.info(`Playing item by path: ${JSON.stringify(path)} (action: ${action ?? "default"})`);
     try {
       const hierarchy = "browse";
-      const resolved = await this.resolveMediaKeyFromPath(path, hierarchy, zoneId);
+      const multiSessionKey = PATH_SESSION_KEY;
+      // Must not call the exclusive resolveMediaKeyFromPath: we already hold the lock.
+      const resolved = await this.resolvePath(path, hierarchy, multiSessionKey, zoneId);
 
       if (typeof resolved !== "string") {
         return resolved;
@@ -307,6 +452,7 @@ export class BrowseService {
 
       const browseResult = await this.browse({
         hierarchy,
+        multi_session_key: multiSessionKey,
         item_key: resolved,
         zone_or_output_id: zoneId
       });
@@ -319,6 +465,7 @@ export class BrowseService {
       // Load items for the resolved level
       const loadResult = await this.load({
         hierarchy,
+        multi_session_key: multiSessionKey,
         offset: 0,
         count: PAGE_SIZE
       });
@@ -354,12 +501,14 @@ export class BrowseService {
 
         await this.browse({
           hierarchy,
+          multi_session_key: multiSessionKey,
           item_key: firstItem.item_key,
           zone_or_output_id: zoneId
         });
 
         const loadResult = await this.load({
           hierarchy,
+          multi_session_key: multiSessionKey,
           offset: 0,
           count: PAGE_SIZE
         });
@@ -399,6 +548,7 @@ export class BrowseService {
 
       await this.browse({
         hierarchy,
+        multi_session_key: multiSessionKey,
         item_key: takeAction.item_key,
         zone_or_output_id: zoneId
       });
@@ -420,7 +570,7 @@ export class BrowseService {
    * @param {string} [options.zoneId] - Optional zone or output ID to refine the search.
    * @return {Promise<Item[] | number>} A promise that resolves to an array of search result items, or a status code indicating an error.
    */
-  async fullTextSearch(
+  fullTextSearch(
     query: string,
     offset: number,
     count: number,
@@ -428,12 +578,23 @@ export class BrowseService {
       zoneId?: string;
     } = {}
   ): Promise<Item[] | number> {
+    // Search result item keys are used later by playItemById and browseAndLoad in the default session:
+    // don't use a multi_session_key here.
+    return this.exclusive(() => this.fullTextSearchInternal(query, offset, count, options.zoneId));
+  }
+
+  private async fullTextSearchInternal(
+    query: string,
+    offset: number,
+    count: number,
+    zoneId: string | undefined
+  ): Promise<Item[] | number> {
     const hierarchy = "search";
     log.info(`Hierarchy search: ${query}`);
     // Start a fresh search session
     const response = await this.browse({
       hierarchy,
-      zone_or_output_id: options.zoneId,
+      zone_or_output_id: zoneId,
       pop_all: true,
       input: query
     });
