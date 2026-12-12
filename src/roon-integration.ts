@@ -14,7 +14,13 @@ import RoonApiBrowse from "node-roon-api-browse";
 import type { RoonImageOptions } from "node-roon-api-image";
 import RoonApiStatus from "node-roon-api-status";
 import RoonApiTransport from "node-roon-api-transport";
-import type { SubscribeZoneChanged, SubscribeZoneSubscribed } from "node-roon-api-transport";
+import type {
+  SubscribeZoneChanged,
+  SubscribeZoneMsg,
+  SubscribeZoneResponse,
+  SubscribeZoneSubscribed
+} from "node-roon-api-transport";
+import { forEachSafe } from "./crash-guards.js";
 import { BrowseService } from "./roon-browse.js";
 import Config from "./config.js";
 import {
@@ -199,32 +205,57 @@ export default class RoonDriver implements RoonDriverInterface {
     }
 
     // add event listeners to roon
-    this.roonTransport.subscribe_zones(async (cmd, msg) => {
+    // The callback must not be async: an exception would become an unhandled promise rejection.
+    this.roonTransport.subscribe_zones((cmd, msg) => {
       // log.debug("subscribe_zones callback: %s - %s", cmd, JSON.stringify(msg))
-      switch (cmd) {
-        case "Changed": {
-          const data = msg as SubscribeZoneChanged;
-          if (data.zones_added) {
-            data.zones_added.forEach((zone: Zone) => {
-              log.info(`Zone added: ${zone.display_name}`);
-              this.updateMediaPlayerFromZone(zone);
-            });
-          }
+      try {
+        this.handleZoneSubscription(cmd, msg);
+      } catch (e) {
+        log.error("Failed to process Roon zone subscription event %s: %o", cmd, e);
+      }
+    });
+  }
 
-          if (data.zones_removed) {
-            data.zones_removed.forEach((zoneId) => {
-              log.info(`Zone removed: ${zoneId}`);
-              this.setEntityState(zoneId, uc.MediaPlayerStates.Unavailable);
-            });
-          }
+  /**
+   * Process a zone subscription event from Roon.
+   *
+   * Each zone is processed in isolation: an error with one zone must not drop the update for the other zones.
+   */
+  private handleZoneSubscription(cmd: SubscribeZoneResponse, msg: SubscribeZoneMsg) {
+    switch (cmd) {
+      case "Changed": {
+        const data = msg as SubscribeZoneChanged;
+        forEachSafe(
+          data.zones_added,
+          (zone: Zone) => {
+            log.info(`Zone added: ${zone.display_name}`);
+            this.updateMediaPlayerFromZone(zone);
+          },
+          "Zone added"
+        );
 
-          if (data.zones_changed) {
-            data.zones_changed.forEach((zone: Zone) => {
+        forEachSafe(
+          data.zones_removed,
+          (zoneId) => {
+            log.info(`Zone removed: ${zoneId}`);
+            this.setEntityState(zoneId, uc.MediaPlayerStates.Unavailable);
+          },
+          "Zone removed"
+        );
+
+        if (data.zones_changed) {
+          forEachSafe(
+            data.zones_changed,
+            (zone: Zone) => {
               log.debug(`Zone changed: ${zone.display_name}`);
               this.updateMediaPlayerFromZone(zone);
-            });
-          } else if (data.zones_seek_changed) {
-            data.zones_seek_changed.forEach((zone) => {
+            },
+            "Zone changed"
+          );
+        } else if (data.zones_seek_changed) {
+          forEachSafe(
+            data.zones_seek_changed,
+            (zone) => {
               // ignore zone if it's not in our zone configuration
               if (!this.config.hasZone(zone.zone_id)) {
                 return;
@@ -237,27 +268,30 @@ export default class RoonDriver implements RoonDriverInterface {
               this.driver.getConfiguredEntities().updateEntityAttributes(zone.zone_id, {
                 [uc.MediaPlayerAttributes.MediaPosition]: zone.seek_position ?? 0
               });
-            });
-          }
-          break;
+            },
+            "Zone seek changed"
+          );
         }
-        case "Subscribed": {
-          const data = msg as SubscribeZoneSubscribed;
-          if (data.zones) {
-            data.zones.forEach((zone) => {
-              if (this.updateMediaPlayerFromZone(zone)) {
-                log.info(`Subscribed: ${zone.display_name}`);
-              }
-            });
-          }
-          break;
-        }
-        case "Unsubscribed": {
-          log.debug("Zone unsubscribe %s", JSON.stringify(msg));
-          break;
-        }
+        break;
       }
-    });
+      case "Subscribed": {
+        const data = msg as SubscribeZoneSubscribed;
+        forEachSafe(
+          data.zones,
+          (zone) => {
+            if (this.updateMediaPlayerFromZone(zone)) {
+              log.info(`Subscribed: ${zone.display_name}`);
+            }
+          },
+          "Zone subscribed"
+        );
+        break;
+      }
+      case "Unsubscribed": {
+        log.debug("Zone unsubscribe %s", JSON.stringify(msg));
+        break;
+      }
+    }
   }
 
   /**

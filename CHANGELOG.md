@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 _Changes in the next release_
 
+### Fixed
+
+- Keep the driver running on unhandled promise rejections and uncaught exceptions, and isolate errors per zone when processing Roon zone updates.
+
 ---
 
 ## 0.7.0 - 2026-12-08

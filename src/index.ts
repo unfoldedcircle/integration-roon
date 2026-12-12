@@ -6,11 +6,14 @@
  */
 
 import debug from "debug";
+import { installCrashGuards } from "./crash-guards.js";
 import RoonDriver from "./roon-integration.js";
 
 if (process.env.DEBUG === undefined) {
   debug.enable("roon:*,roonapi:info,roonapi:warn,roonapi:error,ucapi:info,ucapi:warn,ucapi:error");
 }
+
+installCrashGuards();
 
 const driver = new RoonDriver();
 driver.init();
