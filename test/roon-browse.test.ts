@@ -24,6 +24,8 @@ interface Node {
   title: string;
   hint: "list" | "action" | "action_list";
   children?: Node[];
+  /** Executing the action returns to the root list, as a Roon Core does for a live radio station. */
+  returnsToRoot?: boolean;
 }
 
 const list = (title: string, children: Node[], hint: "list" | "action_list" = "list"): Node => ({
@@ -32,13 +34,14 @@ const list = (title: string, children: Node[], hint: "list" | "action_list" = "l
   children
 });
 const action = (title: string): Node => ({ title, hint: "action" });
+const station = (title: string): Node => ({ title, hint: "action", returnsToRoot: true });
 const playable = (title: string): Node =>
   list(title, [list(`Play ${title}`, [action("Play Now"), action("Queue")], "action_list")]);
 
 const TREE: Node = list("Explore", [
   list("Library", [list("Albums", [playable("Harvest"), playable("Animals")]), list("Artists", [])]),
   list("Playlists", [playable("Road Trip"), playable("Chill")]),
-  list("My Live Radio", [action("BBC Radio 1"), action("Radio Swiss Jazz")]),
+  list("My Live Radio", [station("BBC Radio 1"), station("Radio Swiss Jazz")]),
   list("Genres", [list("Electronic", []), list("Pop/Rock", []), list("Jazz", [])])
 ]);
 
@@ -105,7 +108,16 @@ class FakeRoonBrowse {
         }
         if (node.hint === "action") {
           this.executed.push({ session: name, zone: opts.zone_or_output_id, title: node.title });
-          cb(NO_ERROR, { action: "none" });
+          if (!node.returnsToRoot) {
+            cb(NO_ERROR, { action: "none" });
+            return;
+          }
+          // observed with a Roon Core 2.75: the station starts playing and the root list is returned
+          session.stack = [session.stack[0]!];
+          cb(NO_ERROR, {
+            action: "list",
+            list: { title: session.stack[0]!.title, count: session.stack[0]!.children?.length ?? 0, level: 0 }
+          });
           return;
         }
         session.stack.push(node);
@@ -284,6 +296,25 @@ test("path operations use a dedicated session and keep the default session intac
   // the default session never received a path request
   const defaultRequests = fake.requests.filter((r) => r.session === "browse|").length;
   t.is(defaultRequests, 3 * 2); // browse + load for: root, Library, Albums
+});
+
+test("playItemByPath: a path ending at an action (live radio station) starts playback and returns Ok", async (t) => {
+  const fake = new FakeRoonBrowse();
+  const service = createService(fake);
+
+  t.is(await service.playItemByPath("zone-1", ["My Live Radio", "Radio Swiss Jazz"]), uc.StatusCodes.Ok);
+  t.deepEqual(fake.executed, [{ session: "browse|uc-path", zone: "zone-1", title: "Radio Swiss Jazz" }]);
+  // browsing into the station executed it: no further list is loaded to look for play actions
+  t.is(fake.requests.at(-1)?.type, "browse");
+
+  // a requested play action can't be applied to a direct action: playback starts, the result is still Ok
+  t.is(await service.playItemByPath("zone-1", ["My Live Radio", "BBC Radio 1"], "Queue"), uc.StatusCodes.Ok);
+  t.is(fake.executed.length, 2);
+
+  // other paths are not affected
+  t.is(await service.playItemByPath("zone-1", ["Library", "Albums", "Harvest"]), uc.StatusCodes.Ok);
+  t.is(fake.executed.at(-1)?.title, "Play Now");
+  t.is(await service.playItemByPath("zone-1", ["My Live Radio", "Unknown Station"]), uc.StatusCodes.NotFound);
 });
 
 test("mixed parallel browse, search and play requests don't interfere", async (t) => {

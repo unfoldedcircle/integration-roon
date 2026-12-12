@@ -190,6 +190,30 @@ export class BrowseService {
     multiSessionKey: string | undefined,
     zoneId?: string
   ): Promise<string | StatusCodes> {
+    const item = await this.resolvePathItem(path, hierarchy, multiSessionKey, zoneId);
+    if (typeof item === "number") {
+      return item;
+    }
+    if (!item.item_key) {
+      return item.hint === "action" ? StatusCodes.Ok : StatusCodes.NotFound;
+    }
+    return item.item_key;
+  }
+
+  /**
+   * Resolve the item at the end of a path. Not serialized: only use within an exclusive operation.
+   *
+   * Path traversal stops at the first item with hint `action`: an action can't be browsed further, browsing its item
+   * key executes it (e.g. a live radio station starts playing).
+   *
+   * The item key of the returned item is only valid in the given browse session!
+   */
+  private async resolvePathItem(
+    path: string[],
+    hierarchy: RoonApiBrowseHierarchy,
+    multiSessionKey: string | undefined,
+    zoneId?: string
+  ): Promise<Item | StatusCodes> {
     try {
       let totalCount = 0;
       let browseOptions: RoonApiBrowseOptions = {
@@ -246,7 +270,7 @@ export class BrowseService {
           // If we found an action while traversing the path, we can't browse further.
           // In the context of playItemByPath, this is already a success.
           log.info(`Found action while traversing path: ${found.title}.`);
-          return found.item_key || StatusCodes.Ok;
+          return found;
         }
 
         if (!found.item_key) {
@@ -275,7 +299,7 @@ export class BrowseService {
         return StatusCodes.NotFound;
       }
 
-      return lastFoundItem.item_key;
+      return lastFoundItem;
     } catch (e: unknown) {
       log.error(`Error resolving path ${JSON.stringify(path)}: ${e}`);
       return mapRoonErrorToStatusCode(e);
@@ -444,10 +468,15 @@ export class BrowseService {
       const hierarchy = "browse";
       const multiSessionKey = PATH_SESSION_KEY;
       // Must not call the exclusive resolveMediaKeyFromPath: we already hold the lock.
-      const resolved = await this.resolvePath(path, hierarchy, multiSessionKey, zoneId);
+      const resolvedItem = await this.resolvePathItem(path, hierarchy, multiSessionKey, zoneId);
 
-      if (typeof resolved !== "string") {
-        return resolved;
+      if (typeof resolvedItem === "number") {
+        return resolvedItem;
+      }
+      const resolved = resolvedItem.item_key;
+      if (!resolved) {
+        // same result as before for an action without an item key: nothing to execute
+        return resolvedItem.hint === "action" ? StatusCodes.Ok : StatusCodes.NotFound;
       }
 
       const browseResult = await this.browse({
@@ -456,6 +485,20 @@ export class BrowseService {
         item_key: resolved,
         zone_or_output_id: zoneId
       });
+
+      // The path ends at an action, e.g. a live radio station: browsing its item key already executed it and Roon
+      // returns to the root list. There are no play actions to load (same as in playItemById).
+      if (resolvedItem.hint === "action") {
+        if (browseResult.action === "message" && browseResult.is_error) {
+          log.error(`Playing '${resolvedItem.title}' failed: ${browseResult.message}`);
+          return StatusCodes.ServerError;
+        }
+        if (action) {
+          log.warn(`Play action '${action}' is not available for '${resolvedItem.title}': started playback`);
+        }
+        log.info(`Browsing into action '${resolvedItem.title}' started playback`);
+        return StatusCodes.Ok;
+      }
 
       if (!browseResult.list) {
         log.error("Exception trying to play media: browse into resolved item did not return a list");
