@@ -23,6 +23,12 @@ is represented by one entity per output: all of them show what the group is play
 - **Entity IDs**: entities created by earlier versions keep their ID, which is the ID of the Roon zone at setup time.
   New entities use the ID of their Roon output.
 
+## Play queue
+
+The media browser shows the play queue of the zone as its first entry, "Queue". The first item is the track which is
+playing. Selecting a track continues playback from there. The queue is read-only: the Roon API has no functions to
+remove or reorder queue items.
+
 ## Simple commands
 
 Besides the standard media-player commands, each Roon media-player entity offers the following simple commands. They

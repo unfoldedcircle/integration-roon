@@ -239,7 +239,8 @@ test("RoonMediaPlayer.browse: parallel requests each get their own children", as
 
   const root = await player.browse({ stable_ids: false, paging: new uc.Paging(1, 100) });
   t.true(root instanceof uc.BrowseResult);
-  const rootItems = (root as uc.BrowseResult).media!.items!;
+  // without the play queue, which is not part of the Roon browse hierarchy
+  const rootItems = (root as uc.BrowseResult).media!.items!.filter((item) => item.media_type !== "queue");
 
   const results = await Promise.all(
     rootItems.map((item) =>

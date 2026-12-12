@@ -11,7 +11,7 @@
 import test, { type ExecutionContext } from "ava";
 import type { Zone } from "node-roon-api";
 import { startDriver, type DriverHandle } from "./helpers/driver-harness.js";
-import { createZone, FakeRoonCore, nowPlayingRadio, nowPlayingTrack } from "./helpers/fake-roon-core.js";
+import { createZone, FakeRoonCore, nowPlayingRadio, nowPlayingTrack, queueItem } from "./helpers/fake-roon-core.js";
 import { RemoteClient } from "./helpers/remote-client.js";
 
 const LIVING = "1601living";
@@ -636,10 +636,10 @@ test.serial("media browsing with item keys", async (t) => {
   };
 
   const root = await browse();
-  // Settings is not shown
+  // Settings is not shown, the play queue is offered first
   t.deepEqual(
     root.media.items.map((i: Record<string, unknown>) => i.title),
-    ["Library", "Playlists", "My Live Radio", "Genres"]
+    ["Queue", "Library", "Playlists", "My Live Radio", "Genres"]
   );
   t.is(item(root, "Library").can_browse as unknown, true);
   t.is(item(root, "Library").can_play as unknown, false);
@@ -687,6 +687,82 @@ test.serial("media browsing with item keys", async (t) => {
     paging: { page: 1, limit: 10 }
   });
   t.is(response.code, 400);
+});
+
+test.serial("the play queue can be browsed and playback continued from a queue item", async (t) => {
+  const { core, remote } = await start(t);
+  core.queues.set(LIVING, [
+    queueItem(11, "Heart of Gold", "Neil Young", "Harvest", 187),
+    queueItem(12, "Old Man", "Neil Young", "Harvest", 204),
+    queueItem(13, "", "", "", 0),
+    queueItem(14, "Thunderstruck", "AC/DC", "AC/DC Live", 292)
+  ]);
+  const browse = async (entityId: string, mediaId?: string, mediaType?: string, paging = { page: 1, limit: 10 }) => {
+    const response = await remote.request("browse_media", {
+      entity_id: entityId,
+      media_id: mediaId,
+      media_type: mediaType,
+      paging
+    });
+    t.is(response.code, 200);
+    return response.msg_data;
+  };
+
+  // the queue is the first entry of the media browser
+  const root = await browse(LIVING);
+  const entry = root.media.items[0];
+  t.like(entry, { media_id: "queue", title: "Queue", media_type: "queue", can_browse: true, can_play: false });
+  t.is(root.pagination.count, 5);
+  // only on the first page of the root, and not with path-based media IDs: queue items have no stable ID
+  t.deepEqual((await browse(LIVING, undefined, undefined, { page: 2, limit: 10 })).media.items, []);
+  const pathRoot = await remote.request("browse_media", {
+    entity_id: LIVING,
+    stable_ids: true,
+    paging: { page: 1, limit: 10 }
+  });
+  t.false(pathRoot.msg_data.media.items.some((i: Record<string, unknown>) => i.title === "Queue"));
+
+  const queue = await browse(LIVING, entry.media_id, entry.media_type);
+  t.is(queue.media.title, "Queue");
+  t.is(queue.pagination.count, 4);
+  t.deepEqual(core.requestsOf("subscribe_queue").at(-1)?.body.zone_or_output_id, LIVING_OUT);
+  t.like(queue.media.items[1], {
+    media_id: "12",
+    title: "Old Man",
+    artist: "Neil Young",
+    album: "Harvest",
+    duration: 204,
+    media_class: "track",
+    media_type: "queue",
+    can_play: true,
+    can_browse: false
+  });
+  t.regex(queue.media.items[1].thumbnail, /\/api\/image\/img-queue-12\?/);
+  // an item without metadata is still valid
+  t.is(queue.media.items[2].title, "-");
+  t.false("artist" in queue.media.items[2]);
+  t.false("duration" in queue.media.items[2]);
+  // the driver doesn't keep the subscription
+  await waitFor(() => core.requestsOf("unsubscribe_queue").length === 1);
+
+  const page2 = await browse(LIVING, "queue", "queue", { page: 2, limit: 3 });
+  t.deepEqual(
+    page2.media.items.map((i: Record<string, unknown>) => i.title),
+    ["Thunderstruck"]
+  );
+
+  // play from here
+  const since = remote.events.length;
+  t.is(await remote.command(LIVING, "play_media", { media_id: "14", media_type: "queue" }), 200);
+  t.deepEqual(core.requestsOf("play_from_here").at(-1)?.body, { zone_or_output_id: LIVING_OUT, queue_item_id: 14 });
+  await remote.waitForAttributes(LIVING, (a) => a.media_title === "Thunderstruck", { since });
+
+  // an empty queue, an outdated item and an invalid ID
+  t.deepEqual((await browse(KITCHEN, "queue", "queue")).media.items, []);
+  // Roon wouldn't answer the request for an item which is gone: the driver checks the queue first
+  t.is(await remote.command(LIVING, "play_media", { media_id: "11", media_type: "queue" }), 404);
+  t.is(await remote.command(LIVING, "play_media", { media_id: "abc", media_type: "queue" }), 400);
+  t.is(core.requestsOf("play_from_here").length, 1);
 });
 
 test.serial("play media with an item key and with a path", async (t) => {

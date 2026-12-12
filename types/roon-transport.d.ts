@@ -176,7 +176,7 @@ declare module "node-roon-api-transport" {
       zoneOrOutput: Zone | Output | string,
       max_item_count: number,
       cb: (response: string, msg: any) => void
-    ): void;
+    ): { unsubscribe(cb?: () => void): void };
     play_from_here(
       zoneOrOutput: Zone | Output | string,
       queue_item_id: number,

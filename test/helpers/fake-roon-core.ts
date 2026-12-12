@@ -35,6 +35,28 @@ export interface CoreRequest {
   body: Record<string, unknown>;
 }
 
+/** An item of the play queue of a zone. */
+export interface FakeQueueItem {
+  queue_item_id: number;
+  length: number;
+  image_key?: string;
+  one_line: { line1: string };
+  two_line: { line1: string; line2: string };
+  three_line: { line1: string; line2: string; line3: string };
+}
+
+/** Create a queue item. */
+export function queueItem(id: number, title: string, artist: string, album: string, length = 200): FakeQueueItem {
+  return {
+    queue_item_id: id,
+    length,
+    image_key: `img-queue-${id}`,
+    one_line: { line1: `${title} - ${artist}` },
+    two_line: { line1: title, line2: artist },
+    three_line: { line1: title, line2: artist, line3: album }
+  };
+}
+
 /** A play action executed through the browse service. */
 export interface PlayedItem {
   zone_or_output_id: string | undefined;
@@ -225,6 +247,8 @@ export class FakeRoonCore {
   readonly played: PlayedItem[] = [];
   /** Delay until a `change_volume` request is applied and answered. A real Core applies them on a ~500 ms tick. */
   volumeDelayMs = 0;
+  /** The play queue by zone ID. The first item is the item which is playing. */
+  readonly queues = new Map<string, FakeQueueItem[]>();
   /** Requests which are never answered, by request name. Simulates a hanging Core. */
   readonly unanswered = new Set<string>();
 
@@ -671,6 +695,47 @@ export class FakeRoonCore {
     on(`${TRANSPORT}/ungroup_outputs`, (socket, req) => {
       this.ungroupOutputs(req.body.output_ids as string[]);
       this.complete(socket, req, "Success");
+    });
+
+    // The queue subscription sends the current queue, then the changes. Only the first message is implemented.
+    on(`${TRANSPORT}/subscribe_queue`, (socket, req) => {
+      const zone = this.zone(req.body.zone_or_output_id);
+      if (!zone) {
+        this.complete(socket, req, "ZoneNotFound");
+        return;
+      }
+      const max = typeof req.body.max_item_count === "number" ? req.body.max_item_count : 100;
+      const items = (this.queues.get(zone.zone_id) ?? []).slice(0, max);
+      this.send(socket, "CONTINUE", req, "Subscribed", structuredClone({ items }));
+    });
+    on(`${TRANSPORT}/unsubscribe_queue`, (socket, req) => {
+      this.complete(socket, req, "Unsubscribed");
+    });
+    on(`${TRANSPORT}/play_from_here`, (socket, req) => {
+      const zone = this.zone(req.body.zone_or_output_id);
+      if (!zone) {
+        this.complete(socket, req, "ZoneNotFound");
+        return;
+      }
+      const queue = this.queues.get(zone.zone_id) ?? [];
+      const index = queue.findIndex((item) => item.queue_item_id === req.body.queue_item_id);
+      if (index < 0) {
+        // no answer either
+        return;
+      }
+      // the queue starts with the item which is playing
+      const remaining = queue.slice(index);
+      this.queues.set(zone.zone_id, remaining);
+      const item = remaining[0]!;
+      zone.now_playing = nowPlayingTrack(
+        item.three_line.line1,
+        item.three_line.line2,
+        item.three_line.line3,
+        item.length
+      ) as Zone["now_playing"];
+      zone.state = "playing";
+      this.notifyZones({ zones_changed: [zone] });
+      // a real Core starts playback, but doesn't answer the request
     });
 
     on(`${BROWSE}/browse`, (socket, req) => this.handleBrowse(socket, req));
