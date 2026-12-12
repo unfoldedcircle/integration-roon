@@ -12,7 +12,7 @@ import type {
   RoonLoadCallback
 } from "node-roon-api-browse";
 import { type BrowseAndLoadResult, BrowseService, PATH_SESSION_KEY } from "../src/roon-browse.js";
-import { RoonMediaPlayer, type RoonDriver } from "../src/media-player.js";
+import { parseSearchMediaType, RoonMediaPlayer, searchMediaType, type RoonDriver } from "../src/media-player.js";
 import { splitMediaPath } from "../src/util.js";
 
 const NO_ERROR: string | false = false;
@@ -68,6 +68,8 @@ class FakeRoonBrowse {
   readonly executed: ExecutedAction[] = [];
   readonly requests: { type: "browse" | "load"; session: string }[] = [];
   readonly hangOn = new Set<string>();
+  /** Optional search result: the items of the first level for a query. Default: three playable items. */
+  searchResult?: (query: string) => Node[];
   private keyCounter = 0;
 
   constructor(
@@ -97,7 +99,7 @@ class FakeRoonBrowse {
         if (opts.input !== undefined) {
           session.stack[0] = list(
             `Search: ${opts.input}`,
-            [1, 2, 3].map((i) => playable(`${opts.input} ${i}`))
+            this.searchResult ? this.searchResult(opts.input) : [1, 2, 3].map((i) => playable(`${opts.input} ${i}`))
           );
         }
       } else if (opts.item_key) {
@@ -628,4 +630,173 @@ test("search pagination: returned items and total count from the search list hea
   t.is(page3.media.length, 5);
   t.is(page3.media[0]?.title, "Result 20");
   t.deepEqual([page3.pagination.page, page3.pagination.limit, page3.pagination.count], [3, 5, total]);
+});
+
+// --- Search limited to media classes --------------------------------------------------------------------------------
+
+/** Search result as returned by a Roon Core: the top result, followed by one list per category. */
+function categorizedSearch(query: string): Node[] {
+  return [
+    playable(`${query} (top result)`),
+    list(
+      "Artists",
+      [1, 2].map((i) => list(`${query} artist ${i}`, []))
+    ),
+    list(
+      "Albums",
+      [1, 2, 3].map((i) => playable(`${query} album ${i}`))
+    ),
+    list(
+      "Tracks",
+      [1, 2, 3, 4].map((i) => list(`${query} track ${i}`, [action("Play Now"), action("Queue")], "action_list"))
+    )
+  ];
+}
+
+function createSearchPlayer() {
+  const fake = new FakeRoonBrowse(0);
+  fake.searchResult = categorizedSearch;
+  const service = createService(fake);
+  return { fake, service, player: createPlayer(service) };
+}
+
+const search = async (player: RoonMediaPlayer, mediaClasses: string[] | undefined, page = 1, limit = 10) =>
+  (await player.search({
+    query: "love",
+    stable_ids: false,
+    filter: mediaClasses ? { media_classes: mediaClasses } : undefined,
+    paging: new uc.Paging(page, limit)
+  })) as uc.SearchResult;
+
+test("parseSearchMediaType: search items carry their browse session in the media type", (t) => {
+  t.deepEqual(parseSearchMediaType("search"), { mediaType: "search", multiSessionKey: undefined });
+  t.deepEqual(parseSearchMediaType(searchMediaType("album")), {
+    mediaType: "search:album",
+    multiSessionKey: "uc-search-album"
+  });
+  for (const other of ["library", "track", "path", "search:unknown", "search:", "", undefined, null, 5]) {
+    t.is(parseSearchMediaType(other), undefined, String(other));
+  }
+});
+
+test("search without a media class filter is unchanged: top result and categories", async (t) => {
+  const { player } = createSearchPlayer();
+  for (const filter of [undefined, []]) {
+    const res = await search(player, filter);
+    t.deepEqual(
+      res.media.map((m) => m.title),
+      ["love (top result)", "Artists", "Albums", "Tracks"]
+    );
+    t.true(res.media.every((m) => m.media_type === "search"));
+  }
+});
+
+test("search limited to one media class returns the items of that category", async (t) => {
+  const { player } = createSearchPlayer();
+  const res = await search(player, ["album"]);
+  t.deepEqual(
+    res.media.map((m) => m.title),
+    ["love album 1", "love album 2", "love album 3"]
+  );
+  t.true(res.media.every((m) => m.media_class === "album" && m.media_type === "search:album"));
+  t.is(res.pagination.limit, 3);
+  t.is(res.pagination.count, 3);
+
+  // a category without results, and classes which are not supported
+  t.deepEqual((await search(player, ["composer"])).media, []);
+  t.is((await search(player, ["composer"])).pagination.count, 0);
+  t.deepEqual((await search(player, ["video"])).media, []);
+  t.deepEqual(
+    (await search(player, ["video", "artist"])).media.map((m) => m.title),
+    ["love artist 1", "love artist 2"]
+  );
+});
+
+test("search limited to several media classes: combined list in the requested order with paging", async (t) => {
+  const { player } = createSearchPlayer();
+  const all = await search(player, ["track", "artist", "album", "track"]);
+  t.deepEqual(
+    all.media.map((m) => m.media_class),
+    ["track", "track", "track", "track", "artist", "artist", "album", "album", "album"]
+  );
+  t.is(all.pagination.count, 9);
+
+  const titles = all.media.map((m) => m.title);
+  const page1 = await search(player, ["track", "artist", "album"], 1, 5);
+  const page2 = await search(player, ["track", "artist", "album"], 2, 5);
+  t.deepEqual(
+    page1.media.map((m) => m.title),
+    titles.slice(0, 5)
+  );
+  t.deepEqual(
+    page2.media.map((m) => m.title),
+    titles.slice(5)
+  );
+  t.is(page1.pagination.count, 9);
+  t.is(page2.pagination.limit, 4);
+  t.is((await search(player, ["track", "artist", "album"], 3, 5)).media.length, 0);
+});
+
+test("results of several media classes stay usable: each class has its own browse session", async (t) => {
+  const { fake, service, player } = createSearchPlayer();
+  const res = await search(player, ["album", "track"]);
+  const album = res.media.find((m) => m.title === "love album 2")!;
+  const track = res.media.find((m) => m.title === "love track 3")!;
+
+  // browse into an album found before the tracks were searched
+  const browsed = (await player.browse({
+    media_id: album.media_id,
+    media_type: album.media_type,
+    paging: new uc.Paging(1, 10)
+  })) as uc.BrowseResult;
+  t.true(browsed instanceof uc.BrowseResult);
+  t.is(browsed.media?.title, "love album 2");
+  // child items keep the media type, so they are browsed and played in the same session
+  t.true((browsed.media?.items ?? []).every((m) => m.media_type === "search:album"));
+
+  // play a track, then an album of the category searched first: both item keys are still valid
+  for (const item of [track, res.media.find((m) => m.title === "love album 3")!]) {
+    const session = parseSearchMediaType(item.media_type)!;
+    t.is(
+      await service.playItemById("zone-1", item.media_id, "search", session.multiSessionKey),
+      uc.StatusCodes.Ok,
+      item.title
+    );
+  }
+  t.deepEqual(
+    fake.executed.map((e) => `${e.session} ${e.title}`),
+    ["search|uc-search-track Play Now", "search|uc-search-album Play Now"]
+  );
+
+  // without the session of the media class the item key is not valid
+  t.is(await service.playItemById("zone-1", track.media_id, "search"), uc.StatusCodes.BadRequest);
+});
+
+test("playItemById: an album of a search result is wrapped in a list with a single item", async (t) => {
+  const fake = new FakeRoonBrowse(0);
+  // as returned by a Roon Core: Albums → album (list) → album (list) → Play Album (action_list)
+  fake.searchResult = (query) => [
+    list("Albums", [
+      list(`${query} album`, [playable(`${query} album`)]),
+      list("Other", [list("a", []), list("b", [])])
+    ])
+  ];
+  const service = createService(fake);
+  const player = createPlayer(service);
+  const res = await search(player, ["album"]);
+  const [album, other] = res.media;
+  const session = parseSearchMediaType(album!.media_type)!;
+
+  t.is(await service.playItemById("zone-1", album!.media_id, "search", session.multiSessionKey), uc.StatusCodes.Ok);
+  t.deepEqual(
+    fake.executed.map((e) => e.title),
+    ["Play Now"]
+  );
+  // a list with several lists is still not playable
+  const again = await search(player, ["album"]);
+  t.is(other?.title, "Other");
+  t.is(
+    await service.playItemById("zone-1", again.media[1]!.media_id, "search", session.multiSessionKey),
+    uc.StatusCodes.ServerError
+  );
 });

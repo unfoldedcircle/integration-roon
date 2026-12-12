@@ -204,8 +204,10 @@ test("newEntityFromZone: empty entity starts unavailable with play media actions
 
   t.deepEqual(entity.attributes, {
     [uc.MediaPlayerAttributes.State]: uc.MediaPlayerStates.Unavailable,
-    [uc.MediaPlayerAttributes.PlayMediaAction]: PLAY_MEDIA_ACTIONS
+    [uc.MediaPlayerAttributes.PlayMediaAction]: PLAY_MEDIA_ACTIONS,
+    [uc.MediaPlayerAttributes.SearchMediaClasses]: ["artist", "album", "track", "composer", "playlist"]
   });
+  t.true(entity.features?.includes(uc.MediaPlayerFeatures.SearchMediaClasses));
 });
 
 test("newEntityFromZone: announces the simple commands and the discrete mute features", (t) => {
