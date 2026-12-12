@@ -22,6 +22,13 @@ _Changes in the next release_
   operations are serialized, path-based operations use their own Roon browse session, and a Roon browse request times
   out after 10 seconds.
 - Media browse and search requests with an invalid `media_id` return an error instead of crashing the driver.
+- Path-based media IDs (`stable_ids`) work for titles containing `/`, `"` or `\`. Special characters are now escaped
+  with a backslash; existing media IDs in the old quoted form are still accepted. Items whose media path would exceed
+  255 characters are shown but can't be browsed or played, instead of failing the whole browse page.
+- Media search: pagination reports the number of returned items and the total count, and a search without hits returns
+  an empty result instead of a playable "No Results" item.
+- Media browsing: root navigation items (Library, Playlists, Genres, ...) and display-only header items are no longer
+  marked as playable, header items are not browsable, and empty lists without items no longer fail the request.
 
 ---
 

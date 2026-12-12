@@ -14,7 +14,7 @@ import type { ControlAction, LoopSetting, Output, Volume } from "node-roon-api";
 import RoonApiTransport from "node-roon-api-transport";
 import type { Item, RoonApiBrowseHierarchy, RoonApiBrowseOptions } from "node-roon-api-browse";
 import type { BrowseAndLoadResult, BrowseService } from "./roon-browse.js";
-import { mapRoonErrorToStatusCode, splitMediaPath } from "./util.js";
+import { createMediaPath, mapRoonErrorToStatusCode, MAX_MEDIA_ID_LENGTH, splitMediaPath } from "./util.js";
 import {
   calculateVolumeAbsolute,
   calculateVolumeDown,
@@ -343,7 +343,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
   async search(search: uc.SearchOptions): Promise<uc.StatusCodes | uc.SearchResult> {
     // Must never throw: an exception would become an unhandled promise rejection in the integration library.
     try {
-      log.debug(`Media search: ${JSON.stringify(search)}`);
+      log.debug("Media search: %j", search);
 
       if (search.media_id !== undefined && search.media_id !== null && typeof search.media_id !== "string") {
         log.warn(`Invalid media_id in search request: ${typeof search.media_id}`);
@@ -377,11 +377,16 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         return result;
       }
 
-      log.debug(`Search results: ${JSON.stringify(result)}`);
+      log.debug("Search results: %j", result);
 
       // The search hierarchy key has to be propagated, otherwise the result items can't be used for play or browse actions!
-      const items = this.convertItems(result, { mediaType: "search" });
-      return new SearchResult(items, new uc.Pagination(search.paging.page, search.paging.limit));
+      const items = this.convertItems(result.items, {
+        mediaType: "search",
+        hierarchy: "search",
+        listLevel: result.list.level
+      });
+      // Pagination: number of returned items and the total number of items in the search result list.
+      return new SearchResult(items, new uc.Pagination(search.paging.page, items.length, result.list.count));
     } catch (e: unknown) {
       log.error(`Error searching: ${e}`);
       return mapRoonErrorToStatusCode(e);
@@ -391,7 +396,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
   async browse(options: uc.BrowseOptions): Promise<uc.StatusCodes | uc.BrowseResult> {
     // Must never throw: an exception would become an unhandled promise rejection in the integration library.
     try {
-      log.debug(`browse: ${JSON.stringify(options)}`);
+      log.debug("browse: %j", options);
 
       if (options.media_id !== undefined && options.media_id !== null && typeof options.media_id !== "string") {
         log.warn(`Invalid media_id in browse request: ${typeof options.media_id}`);
@@ -455,6 +460,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       () => browseService.browseAndLoad(browseOptions, options.paging.offset, options.paging.limit),
       JSON.stringify(browseOptions),
       contentId,
+      hierarchy,
       mediaTypeOverride
     );
   }
@@ -490,6 +496,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       () => browseService.browsePathAndLoad(path, options.paging.offset, options.paging.limit),
       JSON.stringify(path),
       options.media_id,
+      "browse",
       mediaTypeOverride,
       options.media_id
     );
@@ -502,6 +509,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
    * @param browseAndLoad Function performing the Roon browse and load operation.
    * @param target Description of the browse target for logging.
    * @param contentId The content ID for the resulting browse item.
+   * @param hierarchy The Roon browse hierarchy of the operation.
    * @param mediaType Optional media type override.
    * @param mediaPath Optional media path for path-based browsing.
    * @returns A browse result or an error status code.
@@ -511,6 +519,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     browseAndLoad: () => Promise<BrowseAndLoadResult | uc.StatusCodes>,
     target: string,
     contentId: string,
+    hierarchy: RoonApiBrowseHierarchy,
     mediaType?: MediaContentType,
     mediaPath?: string
   ): Promise<uc.StatusCodes | uc.BrowseResult> {
@@ -533,7 +542,9 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       const children = this.convertItems(result.items, {
         listImageId: header.image_key,
         mediaType,
-        mediaPath
+        mediaPath,
+        hierarchy,
+        listLevel: header.level
       });
       const browseItem = new uc.BrowseMediaItem(contentId, title, {
         subtitle: optionalText(header.subtitle),
@@ -560,43 +571,82 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
 
   /**
    * Map Roon items to UC media items.
+   *
+   * - Items without an `item_key` and `header` items are display-only: not browsable, not playable, empty `media_id`.
+   * - In path mode, items without a title or with a media path longer than the `media_id` limit can't be addressed.
+   * - `can_play` is set for actions, action lists and list items, except for the root navigation level of the `browse`
+   *   hierarchy (e.g. Library, Playlists, Genres, Settings): playing those fails because they are lists of lists.
+   *
+   * @param items Roon items to convert.
+   * @param override Optional settings:
+   *   - `listImageId`: image key of the containing list, used if an item has no image.
+   *   - `mediaType`: media type to set for all items.
+   *   - `mediaPath`: media path of the containing list. If set, path-based media IDs are created.
+   *   - `hierarchy`: the Roon browse hierarchy of the items, default `browse`.
+   *   - `listLevel`: the Roon browse level of the containing list.
    */
   private convertItems(
     items: Item[],
-    override?: { listImageId?: string; mediaType?: MediaContentType; mediaPath?: string }
+    override?: {
+      listImageId?: string;
+      mediaType?: MediaContentType;
+      mediaPath?: string;
+      hierarchy?: RoonApiBrowseHierarchy;
+      listLevel?: number;
+    }
   ): uc.BrowseMediaItem[] {
+    const isRootNavigation = (override?.hierarchy ?? "browse") === "browse" && override?.listLevel === 0;
     return items
       .filter((item) => !EXCLUDE_ITEMS.includes(item.title))
       .map((item) => {
         const title = displayTitle(item.title);
         const isPathBrowsing = typeof override?.mediaPath === "string";
-        // A path-based media id is built from the title, so an item without a title can't be addressed by path.
-        const addressable = !isPathBrowsing || !!item.title?.trim();
+        const hint = item.hint;
         const imageId = item.image_key || override?.listImageId;
         const thumbnail =
           imageId && this.roonDriver.browseService
             ? optionalText(this.roonDriver.browseService.buildImageUrl(imageId), MAX_THUMBNAIL_LENGTH)
             : undefined;
 
-        const mediaContentId = isPathBrowsing
-          ? this.createMediaPath(override.mediaPath!, item.title)
-          : item.item_key || "";
+        // A header or an item without an item key has no click action.
+        let addressable = !!item.item_key && hint !== "header";
+        let mediaContentId = "";
+        if (addressable) {
+          if (isPathBrowsing) {
+            // A path-based media id is built from the title, so an item without a title can't be addressed by path.
+            if (item.title?.trim()) {
+              mediaContentId = createMediaPath(override.mediaPath!, item.title);
+              // Never truncate a path: a truncated path resolves to nothing or to a different item.
+              if (Array.from(mediaContentId).length > MAX_MEDIA_ID_LENGTH) {
+                log.debug("Media path of '%s' exceeds %d characters: not addressable", item.title, MAX_MEDIA_ID_LENGTH);
+                mediaContentId = "";
+                addressable = false;
+              }
+            } else {
+              addressable = false;
+            }
+          } else {
+            mediaContentId = item.item_key!;
+          }
+        }
+
         // use a media type to indicate this is a native media id. If the client omits the media_type, the media_id is a path
         let mediaContentType: MediaContentType = "library";
         const mediaClass = this.getMatchingMediaClass(item);
         let canBrowse = true;
+        let canPlay = true;
 
-        const hint = item.hint;
-        if (hint === "list") {
-          canBrowse = true;
-        } else if (hint === "action_list") {
+        if (hint === "action_list") {
           canBrowse = false;
         } else if (hint === "action") {
           mediaContentType = KnownMediaContentType.Track;
           canBrowse = false;
         } else {
-          // Roon API says to treat unknown as a list
-          log.warn(`Unknown hint ${item.title} - ${hint}`);
+          // "list", null or an unknown hint. Roon API says to treat unknown hints as null.
+          if (hint && hint !== "list" && hint !== "header") {
+            log.debug("Unknown hint for item '%s': %s", item.title, hint);
+          }
+          canPlay = !isRootNavigation;
         }
 
         // override media_type
@@ -608,17 +658,11 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
           subtitle: optionalText(item.subtitle),
           media_class: mediaClass,
           media_type: mediaContentType,
-          can_play: addressable,
+          can_play: canPlay && addressable,
           can_browse: canBrowse && addressable,
           thumbnail
         });
       });
-  }
-
-  private createMediaPath(rootPath: string, title = ""): string {
-    const escape = title.includes("/") ? '"' : "";
-    const root = rootPath ? `${rootPath}/` : "";
-    return `${root}${escape}${title}${escape}`;
   }
 
   private getMatchingMediaClass(item: Item): uc.MediaClass {

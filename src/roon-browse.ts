@@ -149,7 +149,7 @@ export class BrowseService {
     if (header.action !== "list" || !header.list) {
       throw new Error(`Unexpected browse response. Action: ${header.action}`);
     }
-    log.debug(`Browse result header: ${JSON.stringify(header)}`);
+    log.debug("Browse result header: %j", header);
 
     const loadResult = await this.load({
       hierarchy: opts.hierarchy,
@@ -157,7 +157,7 @@ export class BrowseService {
       offset,
       count
     });
-    log.debug(`Browse result detail: ${JSON.stringify(loadResult)}`);
+    log.debug("Browse result detail: %j", loadResult);
 
     return { list: header.list, items: loadResult.items ?? [] };
   }
@@ -221,7 +221,7 @@ export class BrowseService {
             count: PAGE_SIZE
           });
 
-          items = loadResult.items;
+          items = loadResult.items ?? [];
           for (const item of items) {
             searched++;
             if (item.title === element) {
@@ -392,7 +392,7 @@ export class BrowseService {
         return StatusCodes.BadRequest;
       }
 
-      const playAction = loadResult.items[0];
+      const playAction = loadResult.items?.[0];
       if (!playAction) {
         log.error(`No play action found for id: ${mediaId}`);
         return StatusCodes.BadRequest;
@@ -469,7 +469,7 @@ export class BrowseService {
         offset: 0,
         count: PAGE_SIZE
       });
-      let items = loadResult.items;
+      let items = loadResult.items ?? [];
 
       if (items.length === 0) {
         log.error("No items found at the end of the path");
@@ -490,7 +490,7 @@ export class BrowseService {
         return StatusCodes.ServerError;
       }
 
-      log.debug(`Found playable item: ${JSON.stringify(firstItem)}`);
+      log.debug("Found playable item: %j", firstItem);
 
       const playHeader = firstItem.title;
       if (firstItem.hint === "action_list") {
@@ -512,12 +512,12 @@ export class BrowseService {
           offset: 0,
           count: PAGE_SIZE
         });
-        log.debug(`Playable item load result: ${JSON.stringify(loadResult)}`);
-        items = loadResult.items;
+        log.debug("Playable item load result: %j", loadResult);
+        items = loadResult.items ?? [];
       }
 
       // We should now have play actions (eg Play Now, Add Next, Queue action, Start Radio)
-      log.debug(`Found ${items.length} play actions: ${JSON.stringify(items)}`);
+      log.debug("Found %d play actions: %j", items.length, items);
       let takeAction: Item | undefined;
       if (!action) {
         takeAction = items[0];
@@ -563,12 +563,15 @@ export class BrowseService {
   /**
    * Performs a full-text search based on the given query and parameters.
    *
+   * A search without hits returns an empty result: Roon returns a single display-only item (e.g. "No Results") instead.
+   *
    * @param {string} query - The search string to query.
    * @param {number} offset - The offset for pagination purposes, specifying the starting index of results. 0-based.
    * @param {number} count - The number of items to retrieve for each search.
    * @param {Object} options - Additional options to customize the search behavior.
    * @param {string} [options.zoneId] - Optional zone or output ID to refine the search.
-   * @return {Promise<Item[] | number>} A promise that resolves to an array of search result items, or a status code indicating an error.
+   * @return A promise that resolves to the search result list header and the requested page of result items, or a
+   *         status code indicating an error.
    */
   fullTextSearch(
     query: string,
@@ -577,7 +580,7 @@ export class BrowseService {
     options: {
       zoneId?: string;
     } = {}
-  ): Promise<Item[] | number> {
+  ): Promise<BrowseAndLoadResult | StatusCodes> {
     // Search result item keys are used later by playItemById and browseAndLoad in the default session:
     // don't use a multi_session_key here.
     return this.exclusive(() => this.fullTextSearchInternal(query, offset, count, options.zoneId));
@@ -588,7 +591,7 @@ export class BrowseService {
     offset: number,
     count: number,
     zoneId: string | undefined
-  ): Promise<Item[] | number> {
+  ): Promise<BrowseAndLoadResult | StatusCodes> {
     const hierarchy = "search";
     log.info(`Hierarchy search: ${query}`);
     // Start a fresh search session
@@ -600,10 +603,11 @@ export class BrowseService {
     });
 
     // For a successful search, Roon responds with action "list"
-    if (response.action !== "list") {
+    if (response.action !== "list" || !response.list) {
       log.warn("Unexpected search action:", response.action);
       return StatusCodes.ServerError;
     }
+    log.debug("Search result header: %j", response.list);
 
     // Load top‑level search results
     const loadResponse = await this.load({
@@ -615,10 +619,21 @@ export class BrowseService {
 
     // Depending on Roon version, you may see sections like:
     // "Top Result", "Artists", "Albums", "Tracks", etc.
-    loadResponse.items.forEach((item: Item) => {
-      log.debug(item.title, item.subtitle, item.hint);
-    });
+    const items = loadResponse.items ?? [];
+    log.debug("Search result items: %j", items);
 
-    return loadResponse.items;
+    const list = response.list;
+    const first = items[0];
+    if (offset === 0 && items.length === 1 && first && !isActionable(first)) {
+      log.debug("Search without results: %s", first.title);
+      return { list: { ...list, count: 0 }, items: [] };
+    }
+
+    return { list, items };
   }
+}
+
+/** True if the item has an item key and a hint that allows browsing into it or playing it. */
+function isActionable(item: Item): boolean {
+  return !!item.item_key && (item.hint === "list" || item.hint === "action" || item.hint === "action_list");
 }

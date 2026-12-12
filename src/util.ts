@@ -219,16 +219,87 @@ export function newEntityFromZone(zone: Zone, driver: RoonDriver, emptyAttribute
   return entity;
 }
 
+/** Maximum length of a `media_id` in the Integration API, in characters (code points). */
+export const MAX_MEDIA_ID_LENGTH = 255;
+
+/** Characters that are escaped with a backslash in a path element of a path-based media ID. */
+const MEDIA_PATH_ESCAPED_CHARS = ["\\", "/", '"'];
+
 /**
- * Splits a media path string into an array of strings based on "/" as the delimiter,
- * while respecting quoted substrings (double quotes).
+ * Escape a title for use as an element of a path-based media ID.
  *
- * Leading and trailing slashes are removed from the path.
+ * `\` is encoded as `\\`, `/` as `\/` and `"` as `\"`. Escaping `"` keeps new IDs distinguishable from the old quoted form,
+ * see {@link splitMediaPath}.
  *
- * @param {string} path - The media path string to be split. Quoted sections are treated as single tokens.
- * @return {string[]} An array of strings obtained by splitting the input path. Quoted sections remain intact.
+ * @param title The item title.
+ * @return The escaped path element.
+ */
+export function escapeMediaPathElement(title: string): string {
+  return title.replace(/[\\/"]/g, (c) => `\\${c}`);
+}
+
+/**
+ * Append a title to a path-based media ID.
+ *
+ * @param rootPath The media ID of the parent, empty for the root.
+ * @param title The title of the item to append.
+ * @return The media ID of the item.
+ */
+export function createMediaPath(rootPath: string, title = ""): string {
+  const root = rootPath ? `${rootPath}/` : "";
+  return `${root}${escapeMediaPathElement(title)}`;
+}
+
+/**
+ * Splits a path-based media ID into the item titles of each level.
+ *
+ * Two formats are supported:
+ * - Current format, created by {@link createMediaPath}: levels are separated by `/`, a backslash escapes the next
+ *   character (`\\`, `\/`, `\"`). A backslash followed by any other character is kept as is.
+ * - Old format, used if the path contains no backslash: a title containing `/` is enclosed in double quotes. The
+ *   quotes are removed. Kept for media IDs stored in existing configurations, e.g. button mappings.
+ *
+ * One leading and one trailing (unescaped) slash are removed from the path.
+ *
+ * @param {string} path - The media path string to be split.
+ * @return {string[]} The titles of each level.
  */
 export function splitMediaPath(path: string): string[] {
+  if (!path.includes("\\")) {
+    return splitQuotedMediaPath(path);
+  }
+
+  const result: string[] = [];
+  let current = "";
+  for (let i = 0; i < path.length; i++) {
+    const char = path[i];
+    const next = path[i + 1];
+    if (char === "\\" && next !== undefined && MEDIA_PATH_ESCAPED_CHARS.includes(next)) {
+      current += next;
+      i++;
+    } else if (char === "/") {
+      result.push(current);
+      current = "";
+    } else {
+      current += char;
+    }
+  }
+  result.push(current);
+
+  // An empty element can only come from a leading or trailing separator: titles of path elements are never empty.
+  if (result.length > 1 && result[0] === "") {
+    result.shift();
+  }
+  if (result.length > 1 && result[result.length - 1] === "") {
+    result.pop();
+  }
+  return result;
+}
+
+/**
+ * Split a media path in the old format: "/" as the delimiter, while respecting quoted substrings (double quotes).
+ */
+function splitQuotedMediaPath(path: string): string[] {
   const result: string[] = [];
   let current = "";
   let inQuotes = false;

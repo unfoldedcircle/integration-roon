@@ -3,6 +3,8 @@ import * as uc from "@unfoldedcircle/integration-api";
 import { displayTitle, optionalText, RoonMediaPlayer, truncate, type RoonDriver } from "../src/media-player.js";
 import type { BrowseAndLoadResult, BrowseService } from "../src/roon-browse.js";
 import type { Item } from "node-roon-api-browse";
+import log from "../src/loggers.js";
+import { createMediaPath, splitMediaPath } from "../src/util.js";
 
 function createTestPlayer(browseServicePartial: Partial<BrowseService>): RoonMediaPlayer {
   const driver: RoonDriver = {
@@ -148,7 +150,7 @@ test("browse (path mode at root and subpath): marks empty and whitespace titles 
   const subItems = (subRes as uc.BrowseResult).media!.items!;
 
   t.is(subItems[0]?.title, "-");
-  t.is(subItems[0]?.media_id, "Library/Albums/");
+  t.is(subItems[0]?.media_id, "");
   t.is(subItems[0]?.can_play, false);
   t.is(subItems[0]?.can_browse, false);
 
@@ -160,14 +162,17 @@ test("browse (path mode at root and subpath): marks empty and whitespace titles 
 
 test("search: handles items with empty title", async (t) => {
   const player = createTestPlayer({
-    fullTextSearch: async (): Promise<Item[]> => [
-      {
-        title: "",
-        subtitle: "Unknown Artist",
-        item_key: "999:1",
-        hint: "list"
-      }
-    ]
+    fullTextSearch: async (): Promise<BrowseAndLoadResult> => ({
+      list: { level: 0, title: "Search", count: 1 },
+      items: [
+        {
+          title: "",
+          subtitle: "Unknown Artist",
+          item_key: "999:1",
+          hint: "list"
+        }
+      ]
+    })
   });
 
   const res = await player.search({
@@ -259,4 +264,217 @@ test("browse: cuts long title and subtitle to 255 characters", async (t) => {
   t.is(media.items![0]?.title.length, 255);
   t.is(media.items![0]?.subtitle?.length, 255);
   t.true(long.startsWith(media.items![0]!.title));
+});
+
+// --- Path-based media IDs -------------------------------------------------------------------------------------------
+
+test("media path: titles with special characters round-trip", (t) => {
+  const titles = [
+    "Pop/Rock",
+    '12" Remixes',
+    '"Heroes"',
+    "AC\\DC",
+    "  Leading and trailing spaces  ",
+    "Ends with backslash\\",
+    '\\/"mixed"/\\',
+    "/",
+    "Ünïcödé 🎵 / ♫"
+  ];
+  for (const title of titles) {
+    t.deepEqual(splitMediaPath(createMediaPath("", title)), [title], title);
+    t.deepEqual(splitMediaPath(createMediaPath("Library/Albums", title)), ["Library", "Albums", title], title);
+  }
+
+  // all titles in one path
+  const path = titles.reduce((root, title) => createMediaPath(root, title), "");
+  t.deepEqual(splitMediaPath(path), titles);
+});
+
+test("media path: escapes backslash, slash and double quote", (t) => {
+  t.is(createMediaPath("", "Pop/Rock"), "Pop\\/Rock");
+  t.is(createMediaPath("Genres", "Pop/Rock"), "Genres/Pop\\/Rock");
+  t.is(createMediaPath("Library/Albums", '12" Remixes'), 'Library/Albums/12\\" Remixes');
+  t.is(createMediaPath("Library/Artists", "AC\\DC"), "Library/Artists/AC\\\\DC");
+  // titles without special characters are unchanged: the same IDs as before
+  t.is(createMediaPath("Library/Albums", "Harvest"), "Library/Albums/Harvest");
+});
+
+test("media path: old quoted IDs still resolve", (t) => {
+  t.deepEqual(splitMediaPath("Library/Albums/Harvest"), ["Library", "Albums", "Harvest"]);
+  t.deepEqual(splitMediaPath("/Library/Albums/"), ["Library", "Albums"]);
+  t.deepEqual(splitMediaPath('Genres/"Pop/Rock"'), ["Genres", "Pop/Rock"]);
+  t.deepEqual(splitMediaPath('Genres/"Pop/Rock"/Artists'), ["Genres", "Pop/Rock", "Artists"]);
+  t.deepEqual(splitMediaPath('"AC/DC"'), ["AC/DC"]);
+  // An old ID with a backslash that doesn't precede an escaped character keeps the backslash.
+  t.deepEqual(splitMediaPath("Library/Artists/AC\\DC"), ["Library", "Artists", "AC\\DC"]);
+});
+
+test("media path: leading and trailing separators", (t) => {
+  t.deepEqual(splitMediaPath("/Genres/Pop\\/Rock/"), ["Genres", "Pop/Rock"]);
+  // an escaped trailing slash is part of the title
+  t.deepEqual(splitMediaPath("Genres/Rock\\/"), ["Genres", "Rock/"]);
+  t.deepEqual(splitMediaPath("\\/Rock"), ["/Rock"]);
+});
+
+test("browse (path mode): escapes titles and marks paths over 255 characters as non-addressable", async (t) => {
+  const parent = "Library/Albums";
+  // parent (14) + "/" + title: 255 characters in total
+  const maxTitle = "a".repeat(255 - parent.length - 1);
+  // 254 characters, one is escaped: 255 characters in total
+  const maxEscaped = "/" + "b".repeat(255 - parent.length - 3);
+  const tooLong = "c".repeat(255 - parent.length);
+  // each "🎵" is one character (code point) but two UTF-16 code units
+  const emoji = "🎵".repeat(255 - parent.length - 1);
+  const items: Item[] = [
+    { title: maxTitle, item_key: "1", hint: "list" },
+    { title: maxEscaped, item_key: "2", hint: "list" },
+    { title: tooLong, item_key: "3", hint: "list" },
+    { title: emoji, item_key: "4", hint: "action" },
+    { title: '12" Remixes / B-Sides', item_key: "5", hint: "list" }
+  ];
+  const player = createTestPlayer({
+    browsePathAndLoad: async (): Promise<BrowseAndLoadResult> => ({
+      list: { level: 2, title: "Albums", count: items.length },
+      items
+    })
+  });
+
+  const res = await player.browse({ media_id: parent, stable_ids: true, paging: new uc.Paging(1, 10) });
+  t.true(res instanceof uc.BrowseResult);
+  const [max, escaped, long, emojiItem, special] = (res as uc.BrowseResult).media!.items!;
+
+  t.is(max?.media_id, `${parent}/${maxTitle}`);
+  t.is(max?.can_browse, true);
+  t.is(max?.can_play, true);
+
+  t.is(Array.from(escaped!.media_id).length, 255);
+  t.is(escaped?.can_browse, true);
+  t.deepEqual(splitMediaPath(escaped!.media_id), ["Library", "Albums", maxEscaped]);
+
+  t.is(long?.media_id, "");
+  t.is(long?.can_browse, false);
+  t.is(long?.can_play, false);
+  t.is(long?.title, tooLong);
+
+  t.is(emojiItem?.media_id, `${parent}/${emoji}`);
+  t.is(emojiItem?.can_play, true);
+
+  t.is(special?.media_id, 'Library/Albums/12\\" Remixes \\/ B-Sides');
+});
+
+// --- Browse and search result details -------------------------------------------------------------------------------
+
+test("browse: header items and items without item_key are not addressable and don't log a warning", async (t) => {
+  const items: Item[] = [
+    { title: "Top Result", hint: "header" },
+    { title: "No key", hint: null },
+    { title: "Header with key", item_key: "1:0", hint: "header" },
+    { title: "Album", item_key: "1:1", hint: "list" },
+    { title: "Generic", item_key: "1:2", hint: null },
+    { title: "Future hint", item_key: "1:3", hint: "something_new" as unknown as Item["hint"] }
+  ];
+  const list = { level: 1, title: "Artist", count: items.length };
+
+  const warnings: unknown[] = [];
+  const originalWarn = log.warn;
+  log.warn = Object.assign((...args: unknown[]) => warnings.push(args), originalWarn);
+  try {
+    for (const stableIds of [false, true]) {
+      const player = createTestPlayer({
+        browseAndLoad: async (): Promise<BrowseAndLoadResult> => ({ list, items }),
+        browsePathAndLoad: async (): Promise<BrowseAndLoadResult> => ({ list, items })
+      });
+      const res = await player.browse({ media_id: "Artists", stable_ids: stableIds, paging: new uc.Paging(1, 10) });
+      t.true(res instanceof uc.BrowseResult);
+      const result = (res as uc.BrowseResult).media!.items!;
+      t.is(result.length, items.length);
+
+      for (const item of result.slice(0, 3)) {
+        t.is(item.media_id, "", item.title);
+        t.is(item.can_browse, false, item.title);
+        t.is(item.can_play, false, item.title);
+      }
+      for (const item of result.slice(3)) {
+        t.not(item.media_id, "", item.title);
+        t.is(item.can_browse, true, item.title);
+        t.is(item.can_play, true, item.title);
+      }
+    }
+  } finally {
+    log.warn = originalWarn;
+  }
+  t.deepEqual(warnings, []);
+});
+
+test("browse: root navigation items are browsable but not playable", async (t) => {
+  const rootItems: Item[] = [
+    { title: "Library", item_key: "0:1", hint: "list" },
+    { title: "Playlists", item_key: "0:2", hint: "list" },
+    { title: "Settings", item_key: "0:3", hint: null }
+  ];
+  const playlists: Item[] = [
+    { title: "Road Trip", item_key: "1:1", hint: "list" },
+    { title: "Play Now", item_key: "1:2", hint: "action" },
+    { title: "Play Playlist", item_key: "1:3", hint: "action_list" },
+    { title: "BBC Radio 1", item_key: "1:4", hint: "action" },
+    { title: "Artist Radio", item_key: "1:5", hint: "action_list" }
+  ];
+
+  for (const stableIds of [false, true]) {
+    const player = createTestPlayer({
+      browseAndLoad: async (opts): Promise<BrowseAndLoadResult> =>
+        opts.pop_all
+          ? { list: { level: 0, title: "Explore", count: rootItems.length }, items: rootItems }
+          : { list: { level: 1, title: "Playlists", count: playlists.length }, items: playlists },
+      browsePathAndLoad: async (path): Promise<BrowseAndLoadResult> =>
+        path.length === 0
+          ? { list: { level: 0, title: "Explore", count: rootItems.length }, items: rootItems }
+          : { list: { level: 1, title: "Playlists", count: playlists.length }, items: playlists }
+    });
+
+    const root = (await player.browse({ stable_ids: stableIds, paging: new uc.Paging(1, 10) })) as uc.BrowseResult;
+    for (const item of root.media!.items!) {
+      t.is(item.can_browse, true, item.title);
+      t.is(item.can_play, false, item.title);
+    }
+
+    const sub = (await player.browse({
+      media_id: "Playlists",
+      stable_ids: stableIds,
+      paging: new uc.Paging(1, 10)
+    })) as uc.BrowseResult;
+    // "Play Now" and "Play Playlist" are filtered out
+    t.deepEqual(
+      sub.media!.items!.map((item) => [item.title, item.can_browse, item.can_play]),
+      [
+        ["Road Trip", true, true],
+        ["BBC Radio 1", false, true],
+        ["Artist Radio", false, true]
+      ]
+    );
+  }
+});
+
+test("search: pagination reports the returned items and the total count", async (t) => {
+  const items: Item[] = Array.from({ length: 3 }, (_, i) => ({
+    title: `Result ${i + 1}`,
+    item_key: `9:${i}`,
+    hint: "list"
+  }));
+  const player = createTestPlayer({
+    fullTextSearch: async (): Promise<BrowseAndLoadResult> => ({
+      list: { level: 0, title: "Search", count: 13 },
+      items
+    })
+  });
+
+  const res = await player.search({ query: "foo", stable_ids: false, paging: new uc.Paging(2, 10) });
+  t.true(res instanceof uc.SearchResult);
+  const result = res as uc.SearchResult;
+  t.is(result.media.length, 3);
+  t.is(result.pagination.page, 2);
+  t.is(result.pagination.limit, 3);
+  t.is(result.pagination.count, 13);
+  // search results at the top level of the search hierarchy stay playable
+  t.true(result.media.every((item) => item.can_play && item.can_browse && item.media_type === "search"));
 });
