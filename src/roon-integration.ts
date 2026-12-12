@@ -34,6 +34,12 @@ import { type RoonDriver as RoonDriverInterface, RoonMediaPlayer } from "./media
 
 import os from "os";
 
+/** Maximum time to wait for the Roon Core pairing during setup. */
+const PAIRING_TIMEOUT_MS = 30_000;
+const PAIRING_POLL_INTERVAL_MS = 500;
+/** Maximum time to wait for the Roon get_zones response during setup. */
+const GET_ZONES_TIMEOUT_MS = 10_000;
+
 export default class RoonDriver implements RoonDriverInterface {
   private driver: uc.IntegrationAPI;
   private readonly roon: RoonApi;
@@ -43,6 +49,7 @@ export default class RoonDriver implements RoonDriverInterface {
   public browseService: BrowseService | null = null;
   public roonPaired = false;
   private config: Config;
+  private setupAborted = false;
   private static imageConfig: RoonImageOptions = {
     scale: "fit",
     width: 480,
@@ -79,16 +86,21 @@ export default class RoonDriver implements RoonDriverInterface {
     if (msg instanceof uc.UserConfirmationResponse) {
       return this.handleDriverSetupUserConfirmation(msg);
     }
+
+    if (msg instanceof uc.AbortDriverSetup) {
+      log.info("Setup aborted: %s", msg.error);
+      this.setupAborted = true;
+      return msg;
+    }
     log.error("Unknown Roon integration setup message", msg);
     return new uc.AbortDriverSetup("Unknown Roon integration setup message");
   }
 
   private handleDriverSetupRequest(msg: uc.DriverSetupRequest): uc.SetupAction {
-    if (msg.reconfigure) {
-      // TODO redesign setup flow: do we really want to delete the configuration at this point?
-      //      This should be done as late as possible: the user should not lose the old cfg if setup fails!
-      this.config.clear();
-    }
+    // The existing configuration is kept on reconfigure: it is only replaced after the Roon zones have been retrieved
+    // successfully, so the user doesn't lose the configuration if setup fails or is aborted.
+    log.info("Driver setup request, reconfigure: %s", msg.reconfigure);
+    this.setupAborted = false;
     const img = convertImageToBase64("./assets/setupimg.png");
     if (!img) {
       log.error("Failed to convert image to base64");
@@ -105,13 +117,40 @@ export default class RoonDriver implements RoonDriverInterface {
     if (!msg.confirm) {
       return new AbortDriverSetup("You need to confirm the setup");
     }
-    await delay(3000);
-    if (this.roonPaired) {
-      await this.getRoonZones();
-      // TODO let user choose which Zones to add
-      return new uc.SetupComplete();
+
+    if (!(await this.waitForRoonPairing(PAIRING_TIMEOUT_MS))) {
+      if (this.setupAborted) {
+        return new AbortDriverSetup("Setup aborted");
+      }
+      log.warn("Setup failed: Roon Core not paired within %d s", PAIRING_TIMEOUT_MS / 1000);
+      return new uc.SetupError(uc.IntegrationSetupError.Timeout);
     }
-    return new uc.SetupError("Failed to pair with Roon");
+
+    try {
+      await this.getRoonZones();
+    } catch (e) {
+      log.error("Setup failed: cannot retrieve Roon zones: %s", e);
+      return new uc.SetupError(uc.IntegrationSetupError.Other);
+    }
+    // TODO let user choose which Zones to add
+    return new uc.SetupComplete();
+  }
+
+  /**
+   * Wait until the Roon Core is paired, the timeout expires or the setup is aborted.
+   *
+   * @param timeoutMs maximum wait time in milliseconds.
+   * @return true if paired, false on timeout or abort.
+   */
+  private async waitForRoonPairing(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (!this.roonPaired) {
+      if (this.setupAborted || Date.now() >= deadline) {
+        return false;
+      }
+      await delay(PAIRING_POLL_INTERVAL_MS);
+    }
+    return true;
   }
 
   /**
@@ -367,39 +406,74 @@ export default class RoonDriver implements RoonDriverInterface {
       });
   }
 
+  /**
+   * Retrieve all Roon zones, replace the zone configuration and update the available entities.
+   *
+   * The stored configuration is only replaced if the zones could be retrieved successfully.
+   * Note: zones which are currently not available in Roon are removed from the configuration.
+   *
+   * @throws Error if the Roon Core is not available or the zones cannot be retrieved.
+   */
   private async getRoonZones(): Promise<void> {
     if (this.roonCore == null) {
-      log.warn("Cannot get Roon zones. Roon Core not available.");
-      return;
+      throw new Error("Roon Core not available");
     }
 
-    if (this.roonTransport == null) {
-      log.warn("Cannot get Roon zones. Roon Transport not available.");
-      return;
+    const transport = this.roonTransport;
+    if (transport == null) {
+      throw new Error("Roon Transport not available");
     }
 
-    return new Promise((resolve, reject) => {
-      this.roonTransport?.get_zones(async (error, data) => {
-        if (error) {
-          log.warn("Failed to get Roon Zones");
-          reject(error);
-        }
-
-        // clear config every time we fetch zones
-        // so we can keep track of available zones
-        this.config.clear();
-        for (const zone of data.zones) {
-          log.info(`Found available zone: ${zone.display_name} (${zone.zone_id})`);
-          const res = this.driver.getAvailableEntities().getEntity(zone.zone_id);
-          if (!res) {
-            const entity = newEntityFromZone(zone, this);
-            this.driver.addAvailableEntity(entity);
+    const zones = await new Promise<Zone[]>((resolve, reject) => {
+      // make sure the promise is settled even if Roon never answers
+      const timer = setTimeout(() => reject(new Error("Timeout getting Roon zones")), GET_ZONES_TIMEOUT_MS);
+      try {
+        transport.get_zones((error, data) => {
+          clearTimeout(timer);
+          if (error) {
+            reject(new Error(`Failed to get Roon zones: ${error}`));
+            return;
           }
-          this.config.updateZone(zone);
-        }
-        resolve();
-      });
+          if (!Array.isArray(data?.zones)) {
+            reject(new Error("Failed to get Roon zones: invalid response"));
+            return;
+          }
+          resolve(
+            data.zones.filter((zone) => {
+              if (typeof zone?.zone_id !== "string" || zone.zone_id.length === 0) {
+                log.warn("Ignoring Roon zone without zone_id: %o", zone);
+                return false;
+              }
+              return true;
+            })
+          );
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        reject(e);
+      }
     });
+
+    if (!this.config.replaceZones(zones)) {
+      log.warn("Zone configuration could not be saved, it is only valid until the next restart");
+    }
+
+    const zoneIds = new Set<string>();
+    for (const zone of zones) {
+      zoneIds.add(zone.zone_id);
+      log.info(`Found available zone: ${zone.display_name} (${zone.zone_id})`);
+      if (!this.driver.getAvailableEntities().getEntity(zone.zone_id)) {
+        this.driver.addAvailableEntity(newEntityFromZone(zone, this));
+      }
+    }
+
+    // remove available entities of zones which no longer exist
+    for (const entityId of this.driver.getAvailableEntities().getIds()) {
+      if (!zoneIds.has(entityId)) {
+        log.info(`Removing available entity of zone which is no longer available: ${entityId}`);
+        this.driver.removeAvailableEntity(entityId);
+      }
+    }
   }
 
   public getDefaultZoneOutput(zoneId: string): Output | undefined {

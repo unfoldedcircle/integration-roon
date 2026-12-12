@@ -12,6 +12,12 @@ _Changes in the next release_
 ### Fixed
 
 - Keep the driver running on unhandled promise rejections and uncaught exceptions, and isolate errors per zone when processing Roon zone updates.
+- A failed zone retrieval during setup no longer deletes the zone configuration and crashes the driver.
+- A corrupt or empty `roon_config.json` no longer prevents the driver from starting: the file is moved to
+  `roon_config.json.corrupt` and the driver starts with an empty configuration. The configuration is written atomically.
+- Reconfiguring the integration keeps the existing configuration until the new setup completed successfully.
+  Setup waits up to 30 seconds for the Roon pairing instead of a fixed 3 seconds, and available entities of zones that no
+  longer exist are removed.
 
 ---
 
