@@ -1,0 +1,326 @@
+/**
+ * Tests for media-player entity commands and the Roon call helper.
+ *
+ * @copyright (c) 2026 by Unfolded Circle ApS.
+ * @license Mozilla Public License Version 2.0, see LICENSE for more details.
+ */
+
+import test from "ava";
+import { mock } from "node:test";
+import * as uc from "@unfoldedcircle/integration-api";
+import type { Output, ResultCallback } from "node-roon-api";
+import type RoonApiTransport from "node-roon-api-transport";
+import {
+  findStandbyControl,
+  getLoopMode,
+  parseSeekPosition,
+  RoonMediaPlayer,
+  type RoonDriver
+} from "../src/media-player.js";
+import type { BrowseService } from "../src/roon-browse.js";
+import { mapRoonErrorToStatusCode, ROON_CALL_TIMEOUT_MS, roonCall } from "../src/util.js";
+
+type Call = { method: string; args: unknown[] };
+
+/**
+ * Fake Roon transport: records every call and answers the callback with `result`.
+ * `result === "never"` simulates a lost request: the callback is never called.
+ */
+function createFakeTransport(result: string | false | "never" = false) {
+  const calls: Call[] = [];
+  const handler = (method: string) => {
+    return (...args: unknown[]) => {
+      calls.push({ method, args: args.slice(0, -1) });
+      const cb = args[args.length - 1] as ResultCallback;
+      if (result !== "never") {
+        cb(result);
+      }
+    };
+  };
+  const transport = {
+    control: handler("control"),
+    seek: handler("seek"),
+    change_settings: handler("change_settings"),
+    change_volume: handler("change_volume"),
+    mute: handler("mute"),
+    standby: handler("standby"),
+    convenience_switch: handler("convenience_switch")
+  } as unknown as RoonApiTransport;
+  return { transport, calls };
+}
+
+function createPlayer(options: {
+  result?: string | false | "never";
+  output?: Output;
+  browseService?: Partial<BrowseService>;
+}) {
+  const { transport, calls } = createFakeTransport(options.result ?? false);
+  const driver: RoonDriver = {
+    roonPaired: true,
+    roonTransport: transport,
+    browseService: (options.browseService ?? null) as BrowseService | null,
+    getDefaultZoneOutput: () => options.output,
+    setEntityState: () => {}
+  };
+  const player = new RoonMediaPlayer("zone-1", "Living Room", {}, driver);
+  return { player, calls };
+}
+
+function output(sourceControls?: Output["source_controls"]): Output {
+  return {
+    output_id: "output-1",
+    zone_id: "zone-1",
+    display_name: "Output",
+    state: "stopped",
+    source_controls: sourceControls,
+    volume: { type: "number", min: 0, max: 100, step: 1, value: 20, is_muted: false }
+  };
+}
+
+// --- roonCall -----------------------------------------------------------------------------------------------------
+
+test("roonCall: resolves when the callback reports success", async (t) => {
+  await t.notThrowsAsync(roonCall((reply) => reply(false), 50));
+});
+
+test("roonCall: rejects with the Roon error name", async (t) => {
+  const err = await t.throwsAsync(roonCall((reply) => reply("ZoneNotFound"), 50));
+  t.is(err?.message, "ZoneNotFound");
+});
+
+test("roonCall: rejects with Timeout if the callback is never called", async (t) => {
+  const err = await t.throwsAsync(roonCall(() => {}, 20));
+  t.is(err?.message, "Timeout");
+});
+
+test("roonCall: ignores a callback after the timeout and settles only once", async (t) => {
+  let late: ((error: string | false) => void) | undefined;
+  const err = await t.throwsAsync(
+    roonCall((cb) => {
+      late = cb;
+    }, 20)
+  );
+  t.is(err?.message, "Timeout");
+  t.notThrows(() => late?.(false));
+  t.notThrows(() => late?.("NetworkError"));
+});
+
+test("roonCall: rejects if the invoked function throws", async (t) => {
+  const err = await t.throwsAsync(
+    roonCall(() => {
+      throw new Error("boom");
+    }, 50)
+  );
+  t.is(err?.message, "boom");
+});
+
+test("roonCall: default timeout is 5 seconds", (t) => {
+  t.is(ROON_CALL_TIMEOUT_MS, 5000);
+});
+
+test("mapRoonErrorToStatusCode: Timeout and NetworkError are ServiceUnavailable", (t) => {
+  t.is(mapRoonErrorToStatusCode(new Error("Timeout")), uc.StatusCodes.ServiceUnavailable);
+  t.is(mapRoonErrorToStatusCode("NetworkError"), uc.StatusCodes.ServiceUnavailable);
+  t.is(mapRoonErrorToStatusCode(new Error("NetworkError")), uc.StatusCodes.ServiceUnavailable);
+  t.is(mapRoonErrorToStatusCode("InvalidItemKey"), uc.StatusCodes.BadRequest);
+  t.is(mapRoonErrorToStatusCode("Something"), uc.StatusCodes.ServerError);
+});
+
+// --- command: transport errors and timeouts -----------------------------------------------------------------------
+
+test.serial("command: a lost Roon request returns ServiceUnavailable after the timeout", async (t) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const { player, calls } = createPlayer({ result: "never" });
+    const pending = player.command(uc.MediaPlayerCommands.Next);
+    // let the command reach the transport call
+    await Promise.resolve();
+    await Promise.resolve();
+    t.is(calls.length, 1);
+    mock.timers.tick(ROON_CALL_TIMEOUT_MS);
+    t.is(await pending, uc.StatusCodes.ServiceUnavailable);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("command: NetworkError from Roon returns ServiceUnavailable", async (t) => {
+  const { player } = createPlayer({ result: "NetworkError" });
+  t.is(await player.command(uc.MediaPlayerCommands.Stop), uc.StatusCodes.ServiceUnavailable);
+});
+
+test("command: Roon error is not reported as Ok", async (t) => {
+  const { player } = createPlayer({ result: "InvalidRequest", output: output() });
+  t.is(await player.command(uc.MediaPlayerCommands.Shuffle, { shuffle: true }), uc.StatusCodes.ServerError);
+  t.is(await player.command(uc.MediaPlayerCommands.MuteToggle), uc.StatusCodes.ServerError);
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.ServerError);
+});
+
+test("command: volume up uses the change_volume transport call", async (t) => {
+  const { player, calls } = createPlayer({ output: output() });
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.is(calls.length, 1);
+  t.is(calls[0]?.method, "change_volume");
+});
+
+test("command: volume commands without an output return ServiceUnavailable", async (t) => {
+  const { player, calls } = createPlayer({});
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.ServiceUnavailable);
+  t.is(await player.command(uc.MediaPlayerCommands.MuteToggle), uc.StatusCodes.ServiceUnavailable);
+  t.is(calls.length, 0);
+});
+
+// --- seek ---------------------------------------------------------------------------------------------------------
+
+test("parseSeekPosition: accepts finite numbers >= 0 only", (t) => {
+  t.is(parseSeekPosition(0), 0);
+  t.is(parseSeekPosition(42.5), 42.5);
+  t.is(parseSeekPosition("12"), 12);
+  t.is(parseSeekPosition(undefined), undefined);
+  t.is(parseSeekPosition(null), undefined);
+  t.is(parseSeekPosition(""), undefined);
+  t.is(parseSeekPosition(" "), undefined);
+  t.is(parseSeekPosition("abc"), undefined);
+  t.is(parseSeekPosition(-1), undefined);
+  t.is(parseSeekPosition(Number.NaN), undefined);
+  t.is(parseSeekPosition(Number.POSITIVE_INFINITY), undefined);
+  t.is(parseSeekPosition(true), undefined);
+});
+
+test("command seek: invalid position returns BadRequest without calling Roon", async (t) => {
+  const { player, calls } = createPlayer({});
+  t.is(await player.command(uc.MediaPlayerCommands.Seek), uc.StatusCodes.BadRequest);
+  t.is(await player.command(uc.MediaPlayerCommands.Seek, { media_position: -5 }), uc.StatusCodes.BadRequest);
+  t.is(await player.command(uc.MediaPlayerCommands.Seek, { media_position: "abc" }), uc.StatusCodes.BadRequest);
+  t.is(calls.length, 0);
+});
+
+test("command seek: valid position is sent as absolute seek", async (t) => {
+  const { player, calls } = createPlayer({});
+  t.is(await player.command(uc.MediaPlayerCommands.Seek, { media_position: 42 }), uc.StatusCodes.Ok);
+  t.deepEqual(calls, [{ method: "seek", args: ["zone-1", "absolute", 42] }]);
+});
+
+// --- play_pause, repeat, play_media -------------------------------------------------------------------------------
+
+test("command play_pause: uses Roon's playpause control regardless of the cached state", async (t) => {
+  const { player, calls } = createPlayer({});
+  player.attributes![uc.MediaPlayerAttributes.State] = uc.MediaPlayerStates.Playing;
+  t.is(await player.command(uc.MediaPlayerCommands.PlayPause), uc.StatusCodes.Ok);
+  player.attributes![uc.MediaPlayerAttributes.State] = uc.MediaPlayerStates.Paused;
+  t.is(await player.command(uc.MediaPlayerCommands.PlayPause), uc.StatusCodes.Ok);
+  t.deepEqual(calls, [
+    { method: "control", args: ["zone-1", "playpause"] },
+    { method: "control", args: ["zone-1", "playpause"] }
+  ]);
+});
+
+test("getLoopMode: maps repeat modes and rejects unknown values", (t) => {
+  t.is(getLoopMode(uc.RepeatMode.Off), "disabled");
+  t.is(getLoopMode(uc.RepeatMode.All), "loop");
+  t.is(getLoopMode(uc.RepeatMode.One), "loop_one");
+  t.is(getLoopMode("SHUFFLE"), undefined);
+  t.is(getLoopMode(undefined), undefined);
+  t.is(getLoopMode(1), undefined);
+});
+
+test("command repeat: unknown value returns BadRequest, valid value changes the loop setting", async (t) => {
+  const { player, calls } = createPlayer({});
+  t.is(await player.command(uc.MediaPlayerCommands.Repeat, { repeat: "FOREVER" }), uc.StatusCodes.BadRequest);
+  t.is(await player.command(uc.MediaPlayerCommands.Repeat), uc.StatusCodes.BadRequest);
+  t.is(calls.length, 0);
+
+  t.is(await player.command(uc.MediaPlayerCommands.Repeat, { repeat: uc.RepeatMode.One }), uc.StatusCodes.Ok);
+  t.deepEqual(calls, [{ method: "change_settings", args: ["zone-1", { loop: "loop_one" }] }]);
+});
+
+test("command play_media: missing or non-string media_id returns BadRequest", async (t) => {
+  let played = 0;
+  const { player } = createPlayer({
+    browseService: {
+      playItemById: async () => {
+        played++;
+        return uc.StatusCodes.Ok;
+      },
+      playItemByPath: async () => {
+        played++;
+        return uc.StatusCodes.Ok;
+      }
+    }
+  });
+  t.is(await player.command(uc.MediaPlayerCommands.PlayMedia), uc.StatusCodes.BadRequest);
+  t.is(await player.command(uc.MediaPlayerCommands.PlayMedia, { media_id: 42 }), uc.StatusCodes.BadRequest);
+  t.is(await player.command(uc.MediaPlayerCommands.PlayMedia, { media_id: "" }), uc.StatusCodes.BadRequest);
+  t.is(await player.command(uc.MediaPlayerCommands.PlayMedia, { media_id: true }), uc.StatusCodes.BadRequest);
+  t.is(played, 0);
+
+  t.is(
+    await player.command(uc.MediaPlayerCommands.PlayMedia, { media_id: "Library/Albums/X", media_type: "path" }),
+    uc.StatusCodes.Ok
+  );
+  t.is(played, 1);
+});
+
+// --- on / off -----------------------------------------------------------------------------------------------------
+
+test("findStandbyControl: requires standby support and a determinate status", (t) => {
+  t.is(findStandbyControl(undefined), undefined);
+  t.is(findStandbyControl(output()), undefined);
+  t.is(
+    findStandbyControl(
+      output([
+        { display_name: "a", status: "indeterminate", supports_standby: true, control_key: "a" },
+        { display_name: "b", status: "selected", supports_standby: false, control_key: "b" }
+      ])
+    ),
+    undefined
+  );
+  t.is(
+    findStandbyControl(
+      output([
+        { display_name: "a", status: "indeterminate", supports_standby: true, control_key: "a" },
+        { display_name: "c", status: "standby", supports_standby: true, control_key: "c" }
+      ])
+    )?.control_key,
+    "c"
+  );
+});
+
+test("command on/off: uses the standby source control of the output", async (t) => {
+  const { player, calls } = createPlayer({
+    output: output([{ display_name: "Amp", status: "standby", supports_standby: true, control_key: "1" }])
+  });
+  t.is(await player.command(uc.MediaPlayerCommands.On), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.Off), uc.StatusCodes.Ok);
+  t.deepEqual(calls, [
+    { method: "convenience_switch", args: ["output-1", { control_key: "1" }] },
+    { method: "standby", args: ["output-1", { control_key: "1" }] }
+  ]);
+});
+
+test("command on/off: falls back to play/stop without a usable source control", async (t) => {
+  for (const out of [
+    undefined,
+    output(),
+    output([{ display_name: "Amp", status: "indeterminate", supports_standby: true, control_key: "1" }])
+  ]) {
+    const { player, calls } = createPlayer({ output: out });
+    // even if the last zone update reported standby support
+    player.updateStandbySupport(true);
+    t.is(await player.command(uc.MediaPlayerCommands.On), uc.StatusCodes.Ok);
+    t.is(await player.command(uc.MediaPlayerCommands.Off), uc.StatusCodes.Ok);
+    t.deepEqual(calls, [
+      { method: "control", args: ["zone-1", "play"] },
+      { method: "control", args: ["zone-1", "stop"] }
+    ]);
+  }
+});
+
+test("command on/off: Roon errors are returned, not Ok", async (t) => {
+  const { player } = createPlayer({
+    result: "ZoneNotFound",
+    output: output([{ display_name: "Amp", status: "selected", supports_standby: true, control_key: "1" }])
+  });
+  t.is(await player.command(uc.MediaPlayerCommands.On), uc.StatusCodes.ServiceUnavailable);
+  t.is(await player.command(uc.MediaPlayerCommands.Off), uc.StatusCodes.ServiceUnavailable);
+});

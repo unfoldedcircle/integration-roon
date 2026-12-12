@@ -30,6 +30,12 @@ _Changes in the next release_
 - Media browsing: root navigation items (Library, Playlists, Genres, ...) and display-only header items are no longer
   marked as playable, header items are not browsable, and empty lists without items no longer fail the request.
 - Only send changed media-player attributes in one event per zone change, clear the artwork when nothing is playing, use the two-line or one-line display text if the three-line text is missing, and set configured zones that are not available in Roon to unavailable.
+- Losing a Roon Core other than the paired one no longer makes all entities unavailable.
+- Volume, mute, on and off commands use the current zone output instead of the zone data stored during setup.
+- Roon transport commands time out after 5 seconds instead of hanging when the connection to the Roon Core is broken.
+- On / off no longer report success without doing anything if no usable source control is found: playback is started or stopped instead.
+- Validate the `seek`, `repeat` and `play_media` command parameters and return a bad request error for invalid values.
+- `play_pause` uses Roon's play/pause toggle instead of the possibly outdated entity state.
 
 ---
 
