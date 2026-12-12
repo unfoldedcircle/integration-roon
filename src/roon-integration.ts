@@ -92,6 +92,12 @@ export default class RoonDriver implements RoonDriverInterface {
   /** Group volume setting of the running setup, stored when setup completes. */
   private pendingGroupVolume: boolean | undefined;
   private setupAborted = false;
+  /** The Remote asked the driver to connect, and didn't ask to disconnect since. */
+  private connectionRequested = false;
+  /** The Remote is in standby: the Roon connection is closed on purpose. */
+  private standby = false;
+  /** The device state last sent to the Remote. */
+  private deviceState: uc.DeviceStates | undefined;
   /** Number of times the user was asked to try again in the running setup. */
   private pairingRetries = 0;
   private readonly pairingTimeoutMs: number;
@@ -272,9 +278,43 @@ export default class RoonDriver implements RoonDriverInterface {
   }
 
   private async handleConnect() {
+    this.connectionRequested = true;
+    this.standby = false;
     this.roon.start_discovery();
     this.roonApiStatus?.set_status("Connected", false);
-    await this.driver.setDeviceState(uc.DeviceStates.Connected);
+    // the Remote expects an answer to its connect request, also if the state didn't change
+    await this.updateDeviceState(true);
+  }
+
+  /**
+   * Report the connection state to the Remote. The "device" of this integration is the Roon Core:
+   * - connected: paired with the Roon Core.
+   * - connecting: looking for the Roon Core, or waiting until the extension is enabled in Roon.
+   * - disconnected: the Remote asked the driver to disconnect.
+   *
+   * Nothing is sent while the Remote is in standby: the Roon connection is closed on purpose and re-established on
+   * wake-up.
+   *
+   * @param force Send the state even if it didn't change.
+   */
+  private async updateDeviceState(force = false) {
+    if (this.standby) {
+      return;
+    }
+    const state = !this.connectionRequested
+      ? uc.DeviceStates.Disconnected
+      : this.roonPaired
+        ? uc.DeviceStates.Connected
+        : uc.DeviceStates.Connecting;
+    if (!force && state === this.deviceState) {
+      return;
+    }
+    this.deviceState = state;
+    try {
+      await this.driver.setDeviceState(state);
+    } catch (e) {
+      log.error("Failed to send device state %s: %s", state, e);
+    }
   }
 
   private async handleSubscribeEntities(entityIds: string[]) {
@@ -310,11 +350,13 @@ export default class RoonDriver implements RoonDriverInterface {
   private async handleDisconnect() {
     this.roonApiStatus?.set_status("Disconnected", false);
     // TODO unsubscribe from Roon? how?
-    await this.driver.setDeviceState(uc.DeviceStates.Disconnected);
+    this.connectionRequested = false;
+    await this.updateDeviceState(true);
   }
 
   private async handleEnterStandby() {
     log.debug("enter standby");
+    this.standby = true;
     this.roonApiStatus?.set_status("Standby", false);
     // #56 force Roon disconnect
     this.roon.stop_discovery();
@@ -327,6 +369,8 @@ export default class RoonDriver implements RoonDriverInterface {
     this.roon.start_discovery();
 
     this.roonApiStatus?.set_status("Connected", false);
+    this.standby = false;
+    await this.updateDeviceState();
   }
 
   private async subscribeRoonZones() {
@@ -587,6 +631,7 @@ export default class RoonDriver implements RoonDriverInterface {
 
     log.info(`Roon Core paired: ${core.core_id} ${core.display_name} ${core.display_version}`);
 
+    await this.updateDeviceState();
     await this.subscribeRoonZones();
   }
 
@@ -608,6 +653,8 @@ export default class RoonDriver implements RoonDriverInterface {
       .forEach((entityId) => {
         this.setEntityState(entityId, uc.MediaPlayerStates.Unavailable);
       });
+    // never rejects: errors are handled in updateDeviceState
+    this.updateDeviceState();
   }
 
   /**
