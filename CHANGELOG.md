@@ -29,6 +29,7 @@ _Changes in the next release_
   an empty result instead of a playable "No Results" item.
 - Media browsing: root navigation items (Library, Playlists, Genres, ...) and display-only header items are no longer
   marked as playable, header items are not browsable, and empty lists without items no longer fail the request.
+- Only send changed media-player attributes in one event per zone change, clear the artwork when nothing is playing, use the two-line or one-line display text if the three-line text is missing, and set configured zones that are not available in Roon to unavailable.
 
 ---
 

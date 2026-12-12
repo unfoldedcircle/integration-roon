@@ -27,7 +27,37 @@ export const convertImageToBase64 = (file: fs.PathOrFileDescriptor) => {
   return data;
 };
 
-export const mediaPlayerAttributesFromZone = (zone: Zone) => {
+/**
+ * Media play actions supported by the Roon media-player entity.
+ *
+ * This is a constant attribute: it is set once at entity creation and not part of the zone attribute updates.
+ */
+// Note: play actions might not work for all media items. This requires further investigation.
+// Maybe we can also add "Play From Here" and "Start Radio"
+export const PLAY_MEDIA_ACTIONS = [
+  uc.KnownMediaPlayAction.PlayNow,
+  uc.KnownMediaPlayAction.PlayNext,
+  uc.KnownMediaPlayAction.AddToQueue
+];
+
+/**
+ * Resolve a Roon image key to an image URL.
+ *
+ * Returns `undefined` or an empty string if no URL can be built, for example when the Roon Core is not available.
+ */
+export type ImageUrlResolver = (imageKey: string) => string | undefined | null;
+
+/**
+ * Build the complete media-player attribute set for a Roon zone.
+ *
+ * All zone-dependent attributes are always included, so the result can be compared with the entity's current
+ * attributes. `media_image_url` is an empty string if there is no `now_playing` item, no image key or no image URL.
+ * The constant `play_media_action` attribute is not included, see {@link PLAY_MEDIA_ACTIONS}.
+ *
+ * @param zone the Roon zone.
+ * @param imageUrl optional resolver for the now-playing image key.
+ */
+export const mediaPlayerAttributesFromZone = (zone: Zone, imageUrl?: ImageUrlResolver) => {
   const attr: uc.EntityAttributes = {};
 
   if (!zone) {
@@ -96,19 +126,24 @@ export const mediaPlayerAttributesFromZone = (zone: Zone) => {
   let mediaTitle = "";
   let mediaArtist = "";
   let mediaAlbum = "";
+  let mediaImageUrl = "";
 
-  if (zone.now_playing) {
-    if (zone.now_playing.three_line) {
-      mediaTitle = zone.now_playing.three_line.line1;
-      mediaArtist = zone.now_playing.three_line.line2 || "";
-      mediaAlbum = zone.now_playing.three_line.line3 || "";
-    }
+  const nowPlaying = zone.now_playing;
+  if (nowPlaying) {
+    // Use the most detailed display lines available. Never send `undefined`: it is dropped from the JSON message and
+    // the Remote would keep showing the previous value.
+    mediaTitle = nowPlaying.three_line?.line1 ?? nowPlaying.two_line?.line1 ?? nowPlaying.one_line?.line1 ?? "";
+    mediaArtist = nowPlaying.three_line?.line2 ?? nowPlaying.two_line?.line2 ?? "";
+    mediaAlbum = nowPlaying.three_line?.line3 ?? "";
 
-    if (zone.now_playing.length) {
-      mediaDuration = zone.now_playing.length;
+    if (nowPlaying.length) {
+      mediaDuration = nowPlaying.length;
     }
-    if (zone.now_playing.seek_position) {
-      mediaPosition = zone.now_playing.seek_position;
+    if (nowPlaying.seek_position) {
+      mediaPosition = nowPlaying.seek_position;
+    }
+    if (nowPlaying.image_key && imageUrl) {
+      mediaImageUrl = imageUrl(nowPlaying.image_key) || "";
     }
   }
 
@@ -117,20 +152,59 @@ export const mediaPlayerAttributesFromZone = (zone: Zone) => {
   attr[uc.MediaPlayerAttributes.MediaAlbum] = mediaAlbum;
   attr[uc.MediaPlayerAttributes.MediaDuration] = mediaDuration;
   attr[uc.MediaPlayerAttributes.MediaPosition] = mediaPosition;
+  attr[uc.MediaPlayerAttributes.MediaImageUrl] = mediaImageUrl;
 
   attr[uc.MediaPlayerAttributes.Shuffle] = !!zone.settings?.shuffle;
   attr[uc.MediaPlayerAttributes.Repeat] = getRepeatMode(zone);
 
-  // Note: play actions might not work for all media items. This requires further investigation.
-  // Maybe we can also add "Play From Here" and "Start Radio"
-  attr[uc.MediaPlayerAttributes.PlayMediaAction] = [
-    uc.KnownMediaPlayAction.PlayNow,
-    uc.KnownMediaPlayAction.PlayNext,
-    uc.KnownMediaPlayAction.AddToQueue
-  ];
-
   return attr;
 };
+
+/**
+ * Deep equality check for entity attribute values (primitives, arrays and plain objects).
+ */
+export function attributeValueEquals(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) {
+    return true;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    return a.every((value, index) => attributeValueEquals(value, b[index]));
+  }
+  if (a !== null && b !== null && typeof a === "object" && typeof b === "object") {
+    const aRecord = a as Record<string, unknown>;
+    const bRecord = b as Record<string, unknown>;
+    const aKeys = Object.keys(aRecord);
+    if (aKeys.length !== Object.keys(bRecord).length) {
+      return false;
+    }
+    return aKeys.every((key) => Object.hasOwn(bRecord, key) && attributeValueEquals(aRecord[key], bRecord[key]));
+  }
+  return false;
+}
+
+/**
+ * Return the attributes of `next` whose value differs from `current`.
+ *
+ * Keys that only exist in `current` are ignored. Returns an empty object if nothing changed.
+ *
+ * @param current the entity's current attributes.
+ * @param next the new attributes.
+ */
+export function changedAttributes(
+  current: uc.EntityAttributes | undefined | null,
+  next: uc.EntityAttributes
+): uc.EntityAttributes {
+  const changed: uc.EntityAttributes = {};
+  for (const [key, value] of Object.entries(next)) {
+    if (!current || !Object.hasOwn(current, key) || !attributeValueEquals(current[key], value)) {
+      changed[key] = value;
+    }
+  }
+  return changed;
+}
 
 /**
  * Checks if a zone supports standby based on its source controls.
@@ -197,7 +271,11 @@ export function newEntityFromZone(zone: Zone, driver: RoonDriver, emptyAttribute
     features.push(uc.MediaPlayerFeatures.VolumeUpDown);
   }
 
-  const attributes = emptyAttributes ? {} : mediaPlayerAttributesFromZone(zone);
+  // Entities without zone data start as unavailable until the Roon zone subscription reports the zone.
+  const attributes: uc.EntityAttributes = emptyAttributes
+    ? { [uc.MediaPlayerAttributes.State]: uc.MediaPlayerStates.Unavailable }
+    : mediaPlayerAttributesFromZone(zone, (imageKey) => driver.browseService?.buildImageUrl(imageKey));
+  attributes[uc.MediaPlayerAttributes.PlayMediaAction] = [...PLAY_MEDIA_ACTIONS];
   const options = {
     [uc.MediaPlayerOptions.StableIdSupport]: uc.StableIdSupport.BrowseSupportsStableIdsParam
   };
