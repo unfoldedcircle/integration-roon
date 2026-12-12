@@ -35,6 +35,7 @@ import {
   clampVolume
 } from "./volume.js";
 import { VolumeCoalescer } from "./volume-coalescer.js";
+import { MediaPositionTracker } from "./media-position.js";
 
 const EXCLUDE_ITEMS = [
   "Play Album",
@@ -234,6 +235,8 @@ export function optionalText(text: string | null | undefined, maxLength: number 
 export const VOLUME_RECONCILE_DELAY_MS = 300;
 
 export class RoonMediaPlayer extends uc.MediaPlayer {
+  /** Decides when the media position is reported to the Remote. */
+  readonly positionTracker = new MediaPositionTracker();
   private _supportsStandby = false;
   /** Volume request coalescer per output ID. */
   private readonly volumeQueues = new Map<string, VolumeCoalescer>();

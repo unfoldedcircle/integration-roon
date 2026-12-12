@@ -12,6 +12,7 @@ import RoonApi from "node-roon-api";
 import type { Core, Output, Zone } from "node-roon-api";
 import RoonApiBrowse from "node-roon-api-browse";
 import type { RoonImageOptions } from "node-roon-api-image";
+import type { PositionSample } from "./media-position.js";
 import RoonApiStatus from "node-roon-api-status";
 import RoonApiTransport from "node-roon-api-transport";
 import type {
@@ -242,7 +243,10 @@ export default class RoonDriver implements RoonDriverInterface {
         if (zone) {
           log.debug("Zone data: %j", zone);
           // Not diffed: the Remote needs the full current attribute set after subscribing.
-          const attr = { ...entity.attributes, ...this.zoneAttributes(zone, entityId) };
+          const zoneAttr = this.zoneAttributes(zone, entityId);
+          zoneAttr[uc.MediaPlayerAttributes.MediaPositionUpdatedAt] = new Date().toISOString();
+          (entity as RoonMediaPlayer).positionTracker?.record(positionSample(zoneAttr));
+          const attr = { ...entity.attributes, ...zoneAttr };
           this.driver.getConfiguredEntities().updateEntityAttributes(entity.id, attr);
         } else {
           // Send entity change with last known information to update UI
@@ -341,17 +345,24 @@ export default class RoonDriver implements RoonDriverInterface {
             (seekChange) => {
               // the seek position of a zone applies to all entities with an output in that zone
               const zone = this.roonTransport?.zone_by_zone_id(seekChange.zone_id);
-              if (isLiveStream(zone)) {
+              if (!zone || isLiveStream(zone)) {
                 // no media position for a live stream: Roon reports the time since playback started
                 return;
               }
+              // Roon reports the position every second. The Remote counts by itself: only send what it can't know.
               for (const entityId of this.entityIdsForZone(zone)) {
-                if (!this.driver.getConfiguredEntities().contains(entityId)) {
+                const entity = this.driver.getConfiguredEntities().getEntity(entityId) as RoonMediaPlayer | undefined;
+                if (!entity) {
                   continue;
                 }
-                this.driver.getConfiguredEntities().updateEntityAttributes(entityId, {
-                  [uc.MediaPlayerAttributes.MediaPosition]: seekChange.seek_position ?? 0
-                });
+                const zoneAttr = this.zoneAttributes(zone, entityId);
+                zoneAttr[uc.MediaPlayerAttributes.MediaPosition] = seekChange.seek_position ?? 0;
+                const now = Date.now();
+                if (entity.positionTracker.update(positionSample(zoneAttr), now)) {
+                  this.driver
+                    .getConfiguredEntities()
+                    .updateEntityAttributes(entityId, positionAttributes(zoneAttr, now));
+                }
               }
             },
             "Zone seek changed"
@@ -476,7 +487,14 @@ export default class RoonDriver implements RoonDriverInterface {
       // Roon reports the volume applied so far: keep the optimistic value until all volume changes are sent
       delete zoneAttr[uc.MediaPlayerAttributes.Volume];
     }
-    const attr = changedAttributes(entity.attributes, zoneAttr);
+    // The media position is not diffed: it changes all the time during playback. It is sent with its timestamp when
+    // the Remote can't derive it, see MediaPositionTracker.
+    const now = Date.now();
+    const position = entity.positionTracker.update(positionSample(zoneAttr), now)
+      ? positionAttributes(zoneAttr, now)
+      : undefined;
+    delete zoneAttr[uc.MediaPlayerAttributes.MediaPosition];
+    const attr = { ...changedAttributes(entity.attributes, zoneAttr), ...position };
     if (Object.keys(attr).length === 0) {
       return true;
     }
@@ -693,6 +711,11 @@ export default class RoonDriver implements RoonDriverInterface {
     if (!this.config.hasZone(entityId)) {
       return;
     }
+    if (state === uc.MediaPlayerStates.Unavailable) {
+      // playback might continue unnoticed: report the position again when the zone is back
+      const entity = this.driver.getConfiguredEntities().getEntity(entityId) as RoonMediaPlayer | undefined;
+      entity?.positionTracker?.reset();
+    }
     this.driver.getConfiguredEntities().updateEntityAttributes(entityId, {
       [uc.MediaPlayerAttributes.State]: state
     });
@@ -714,4 +737,31 @@ export default class RoonDriver implements RoonDriverInterface {
     this.roonApiStatus.set_status("Disconnected", false);
     this.roon.start_discovery();
   }
+}
+
+/**
+ * The media position of a zone attribute set, as input for the position tracker of the entity.
+ */
+function positionSample(zoneAttr: uc.EntityAttributes): PositionSample {
+  const A = uc.MediaPlayerAttributes;
+  return {
+    position: Number(zoneAttr[A.MediaPosition] ?? 0),
+    playing: zoneAttr[A.State] === uc.MediaPlayerStates.Playing,
+    mediaKey: JSON.stringify([
+      zoneAttr[A.MediaTitle],
+      zoneAttr[A.MediaArtist],
+      zoneAttr[A.MediaAlbum],
+      zoneAttr[A.MediaDuration]
+    ])
+  };
+}
+
+/**
+ * The media position attributes to send: the position is always sent together with its timestamp.
+ */
+function positionAttributes(zoneAttr: uc.EntityAttributes, now: number): uc.EntityAttributes {
+  return {
+    [uc.MediaPlayerAttributes.MediaPosition]: zoneAttr[uc.MediaPlayerAttributes.MediaPosition] ?? 0,
+    [uc.MediaPlayerAttributes.MediaPositionUpdatedAt]: new Date(now).toISOString()
+  };
 }
