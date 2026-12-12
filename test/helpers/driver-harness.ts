@@ -10,7 +10,7 @@ import net from "net";
 import os from "os";
 import path from "path";
 import type { Zone } from "node-roon-api";
-import RoonDriver from "../../src/roon-integration.js";
+import RoonDriver, { type RoonDriverOptions } from "../../src/roon-integration.js";
 import type { FakeRoonCore } from "./fake-roon-core.js";
 
 /** Delay between attempts to connect to the fake Core. Roon discovery repeats its query every 10 s. */
@@ -61,10 +61,17 @@ async function freePort(): Promise<number> {
  * @param options `zones`: the zones stored in the driver configuration, as a previous setup would have stored them.
  *                `settings`: the content of the settings file `roon_settings.json`, as a previous setup would have
  *                stored it.
+ *                `discoverable`: false if the discovery doesn't find the Core (default: true).
+ *                `driver`: driver options.
  */
 export async function startDriver(
   core: FakeRoonCore,
-  options: { zones?: Zone[]; settings?: Record<string, unknown> } = {}
+  options: {
+    zones?: Zone[];
+    settings?: Record<string, unknown>;
+    discoverable?: boolean;
+    driver?: RoonDriverOptions;
+  } = {}
 ): Promise<DriverHandle> {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "roon-intg-test-"));
   const configFile = path.join(configDir, "roon_config.json");
@@ -85,7 +92,7 @@ export async function startDriver(
   process.env.UC_INTEGRATION_INTERFACE = "127.0.0.1";
   process.env.UC_DISABLE_MDNS_PUBLISH = "true";
 
-  const driver = new RoonDriver();
+  const driver = new RoonDriver(options.driver);
 
   const roon = driver["roon"] as unknown as DiscoveryApi;
   let discovering = false;
@@ -93,7 +100,7 @@ export async function startDriver(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const connect = () => {
     timer = undefined;
-    if (!discovering || stopped || roon._sood_conns.fake) {
+    if (!discovering || stopped || roon._sood_conns.fake || options.discoverable === false) {
       return;
     }
     roon._sood_conns.fake = roon.ws_connect({

@@ -85,7 +85,18 @@
         "id": "volume_step",
         "label": {
           "en": "Volume step per key press (0 = automatic)",
-          "de": "Lautstärkeschritt pro Tastendruck (0 = automatisch)"
+          "de": "Lautstärkeschritt pro Tastendruck (0 = automatisch)",
+          "fr": "Pas de volume par appui de touche (0 = automatique)",
+          "it": "Passo del volume per pressione del tasto (0 = automatico)",
+          "es": "Paso de volumen por pulsación de tecla (0 = automático)",
+          "pt": "Passo de volume por toque de tecla (0 = automático)",
+          "nl": "Volumestap per toetsdruk (0 = automatisch)",
+          "da": "Lydstyrketrin pr. tastetryk (0 = automatisk)",
+          "no": "Volumtrinn per tastetrykk (0 = automatisk)",
+          "sv": "Volymsteg per knapptryckning (0 = automatiskt)",
+          "fi": "Äänenvoimakkuuden askel näppäinpainallusta kohden (0 = automaattinen)",
+          "pl": "Krok głośności na naciśnięcie przycisku (0 = automatycznie)",
+          "hu": "Hangerőlépés gombnyomásonként (0 = automatikus)"
         },
         "field": {
           "number": {

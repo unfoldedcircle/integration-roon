@@ -57,6 +57,8 @@ async function start(
     zones?: Zone[];
     configured?: Zone[];
     authorized?: boolean;
+    discoverable?: boolean;
+    pairingTimeoutMs?: number;
     ready?: boolean;
     settings?: Record<string, unknown>;
   } = {}
@@ -65,7 +67,12 @@ async function start(
   const core = new FakeRoonCore({ zones, authorized: options.authorized });
   await core.start();
   const configured = options.configured ?? zones;
-  const driver = await startDriver(core, { zones: configured, settings: options.settings });
+  const driver = await startDriver(core, {
+    zones: configured,
+    settings: options.settings,
+    discoverable: options.discoverable,
+    driver: { pairingTimeoutMs: options.pairingTimeoutMs }
+  });
   const remote = await RemoteClient.connectAndSubscribe(driver.port);
   t.teardown(async () => {
     remote.close();
@@ -807,6 +814,86 @@ test.serial("setup is aborted if the user doesn't confirm", async (t) => {
   });
   t.is(result.msg_data.state, "ERROR");
   t.deepEqual(driver.readConfig(), {});
+});
+
+test.serial("setup tells the user to enable the extension and continues once it is enabled", async (t) => {
+  const { core, driver, remote } = await start(t, {
+    configured: [],
+    authorized: false,
+    pairingTimeoutMs: 300,
+    ready: false
+  });
+  const userAction = (since: number) =>
+    remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION", { since });
+
+  let since = remote.events.length;
+  await remote.request("setup_driver", { setup_data: {}, reconfigure: false });
+  const first = (await userAction(since)).msg_data.require_user_action.confirmation;
+  t.is(first.title.en, "User action needed");
+  t.truthy(first.title.de);
+  t.truthy(first.image);
+
+  // the user confirms without enabling the extension
+  since = remote.events.length;
+  await remote.request("set_driver_user_data", { confirm: true });
+  const retry = (await userAction(since)).msg_data.require_user_action.confirmation;
+  t.is(retry.title.en, "Extension not enabled");
+  t.regex(retry.message1.en, /Roon Core was found/);
+  t.truthy(retry.message1.de);
+
+  since = remote.events.length;
+  core.authorize();
+  await remote.request("set_driver_user_data", { confirm: true });
+  const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
+    since
+  });
+  t.is(result.msg_data.state, "OK");
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
+});
+
+test.serial("setup fails with an authorization error if the extension is never enabled", async (t) => {
+  const { remote } = await start(t, { configured: [], authorized: false, pairingTimeoutMs: 100, ready: false });
+
+  const since = remote.events.length;
+  await remote.request("setup_driver", { setup_data: {}, reconfigure: false });
+  let events = since;
+  // the first screen and two more attempts
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION", {
+      since: events
+    });
+    events = remote.events.length;
+    await remote.request("set_driver_user_data", { confirm: true });
+  }
+  const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
+    since
+  });
+  t.is(result.msg_data.state, "ERROR");
+  t.is(result.msg_data.error, "AUTHORIZATION_ERROR");
+});
+
+test.serial("setup tells the user if no Roon Core is found", async (t) => {
+  const { remote } = await start(t, { configured: [], discoverable: false, pairingTimeoutMs: 100, ready: false });
+
+  const since = remote.events.length;
+  await remote.request("setup_driver", { setup_data: {}, reconfigure: false });
+  let events = since;
+  const titles: string[] = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const event = await remote.waitForEvent(
+      (e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION",
+      { since: events }
+    );
+    titles.push(event.msg_data.require_user_action.confirmation.title.en);
+    events = remote.events.length;
+    await remote.request("set_driver_user_data", { confirm: true });
+  }
+  t.deepEqual(titles, ["User action needed", "No Roon Core found", "No Roon Core found"]);
+  const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
+    since
+  });
+  t.is(result.msg_data.state, "ERROR");
+  t.is(result.msg_data.error, "NOT_FOUND");
 });
 
 test.serial("a failed setup keeps the existing configuration", async (t) => {

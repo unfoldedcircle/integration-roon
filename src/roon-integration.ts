@@ -40,9 +40,19 @@ import { type RoonDriver as RoonDriverInterface, RoonMediaPlayer } from "./media
 import { entityIdsForZone, entityOutputId, findZoneOutput } from "./zone-mapping.js";
 
 import os from "os";
+import {
+  CORE_NOT_FOUND_MESSAGE,
+  CORE_NOT_FOUND_TITLE,
+  ENABLE_EXTENSION_MESSAGE,
+  ENABLE_EXTENSION_TITLE,
+  NOT_ENABLED_MESSAGE,
+  NOT_ENABLED_TITLE
+} from "./setup-texts.js";
 
 /** Maximum time to wait for the Roon Core pairing during setup. */
 const PAIRING_TIMEOUT_MS = 30_000;
+/** How often the user can try again in the running setup if the Roon Core isn't paired, before setup fails. */
+const MAX_PAIRING_RETRIES = 2;
 const PAIRING_POLL_INTERVAL_MS = 500;
 /** Maximum time to wait for the Roon get_zones response during setup. */
 const GET_ZONES_TIMEOUT_MS = 10_000;
@@ -58,6 +68,12 @@ type DriverInfo = uc.DriverInfo & {
     settings?: { id?: string; field?: { number?: { value?: number }; checkbox?: { value?: boolean } } }[];
   };
 };
+
+/** Optional driver settings, for tests. */
+export interface RoonDriverOptions {
+  /** Maximum time to wait for the Roon Core pairing during setup, in milliseconds. */
+  pairingTimeoutMs?: number;
+}
 
 export default class RoonDriver implements RoonDriverInterface {
   private driver: uc.IntegrationAPI;
@@ -76,6 +92,9 @@ export default class RoonDriver implements RoonDriverInterface {
   /** Group volume setting of the running setup, stored when setup completes. */
   private pendingGroupVolume: boolean | undefined;
   private setupAborted = false;
+  /** Number of times the user was asked to try again in the running setup. */
+  private pairingRetries = 0;
+  private readonly pairingTimeoutMs: number;
   private static imageConfig: RoonImageOptions = {
     scale: "fit",
     width: 480,
@@ -83,7 +102,8 @@ export default class RoonDriver implements RoonDriverInterface {
     format: "image/jpeg"
   };
 
-  constructor() {
+  constructor(options: RoonDriverOptions = {}) {
+    this.pairingTimeoutMs = options.pairingTimeoutMs ?? PAIRING_TIMEOUT_MS;
     this.driver = new uc.IntegrationAPI();
     this.settings = new Settings(this.driver.getConfigDirPath());
     this.driverInfo = this.loadDriverInfo("driver.json");
@@ -129,6 +149,7 @@ export default class RoonDriver implements RoonDriverInterface {
     // successfully, so the user doesn't lose the configuration if setup fails or is aborted.
     log.info("Driver setup request, reconfigure: %s", msg.reconfigure);
     this.setupAborted = false;
+    this.pairingRetries = 0;
     // optional settings: missing or invalid values keep the stored setting
     this.pendingVolumeStep = parseVolumeStep(msg.setupData?.[SETUP_VOLUME_STEP]);
     this.pendingGroupVolume = parseBoolean(msg.setupData?.[SETUP_GROUP_VOLUME]);
@@ -137,11 +158,7 @@ export default class RoonDriver implements RoonDriverInterface {
       log.error("Failed to convert image to base64");
       return new AbortDriverSetup("Failed to process image during setup");
     }
-    return new uc.RequestUserConfirmation(
-      "User action needed",
-      "Please open Roon, navigate to *Settings/Extensions* and click *Enable* next to the Unfolded Circle Roon Integration.\n\nThen click Next.",
-      img
-    );
+    return new uc.RequestUserConfirmation(ENABLE_EXTENSION_TITLE, ENABLE_EXTENSION_MESSAGE, img);
   }
 
   private async handleDriverSetupUserConfirmation(msg: uc.UserConfirmationResponse): Promise<uc.SetupAction> {
@@ -149,12 +166,11 @@ export default class RoonDriver implements RoonDriverInterface {
       return new AbortDriverSetup("You need to confirm the setup");
     }
 
-    if (!(await this.waitForRoonPairing(PAIRING_TIMEOUT_MS))) {
+    if (!(await this.waitForRoonPairing(this.pairingTimeoutMs))) {
       if (this.setupAborted) {
         return new AbortDriverSetup("Setup aborted");
       }
-      log.warn("Setup failed: Roon Core not paired within %d s", PAIRING_TIMEOUT_MS / 1000);
-      return new uc.SetupError(uc.IntegrationSetupError.Timeout);
+      return this.handlePairingTimeout();
     }
 
     try {
@@ -176,6 +192,41 @@ export default class RoonDriver implements RoonDriverInterface {
     this.updateSetupDefaults();
     // TODO let user choose which Zones to add
     return new uc.SetupComplete();
+  }
+
+  /**
+   * The Roon Core isn't paired: tell the user why, and let them try again without starting over.
+   *
+   * - A Roon Core answered the discovery: the extension isn't enabled in Roon yet.
+   * - No Roon Core answered: Roon Server isn't running or can't be reached, e.g. it is in another network.
+   */
+  private handlePairingTimeout(): uc.SetupAction {
+    const coreFound = this.roonCoreDiscovered();
+    log.warn(
+      "Roon Core not paired within %d s: %s",
+      this.pairingTimeoutMs / 1000,
+      coreFound ? "extension not enabled in Roon" : "no Roon Core found"
+    );
+    if (this.pairingRetries >= MAX_PAIRING_RETRIES) {
+      log.warn("Setup failed: Roon Core not paired after %d attempts", this.pairingRetries + 1);
+      return new uc.SetupError(
+        coreFound ? uc.IntegrationSetupError.AuthorizationError : uc.IntegrationSetupError.NotFound
+      );
+    }
+    this.pairingRetries++;
+    const img = coreFound ? convertImageToBase64("./assets/setupimg.png") : null;
+    return coreFound
+      ? new uc.RequestUserConfirmation(NOT_ENABLED_TITLE, NOT_ENABLED_MESSAGE, img ?? undefined)
+      : new uc.RequestUserConfirmation(CORE_NOT_FOUND_TITLE, CORE_NOT_FOUND_MESSAGE);
+  }
+
+  /**
+   * Check if a Roon Core answered the discovery: there is a connection to a Core, paired or not.
+   */
+  private roonCoreDiscovered(): boolean {
+    // connections of the Roon API discovery, by the unique ID of the Core
+    const connections = (this.roon as unknown as { _sood_conns?: Record<string, unknown> })._sood_conns;
+    return !!connections && Object.keys(connections).length > 0;
   }
 
   /**
