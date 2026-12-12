@@ -161,7 +161,8 @@ function createPlayer(browseService: BrowseService): RoonMediaPlayer {
     roonTransport: null,
     browseService,
     getDefaultZoneOutput: () => undefined,
-    setEntityState: () => {}
+    setEntityState: () => {},
+    updateEntityAttributes: () => {}
   };
   return new RoonMediaPlayer("zone-1", "Living Room", {}, driver);
 }
