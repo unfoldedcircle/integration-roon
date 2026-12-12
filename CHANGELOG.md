@@ -17,7 +17,7 @@ _Changes in the next release_
   `roon_config.json.corrupt` and the driver starts with an empty configuration. The configuration is written atomically.
 - Reconfiguring the integration keeps the existing configuration until the new setup completed successfully.
   Setup waits up to 30 seconds for the Roon pairing instead of a fixed 3 seconds, and available entities of zones that no
-  longer exist are removed.
+  longer exist are removed ([#118](https://github.com/unfoldedcircle/integration-roon/pull/118)).
 
 ---
 
