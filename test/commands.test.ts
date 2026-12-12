@@ -180,6 +180,24 @@ test("command: volume up uses the change_volume transport call", async (t) => {
   t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 21 }]);
 });
 
+test("command: volume up uses the automatic step size of the volume control (0.1 dB steps)", async (t) => {
+  const out = output();
+  out.volume = { type: "db", min: -99.9, max: -10, step: 0.1, value: -40, is_muted: false };
+  const { player, calls, attributeUpdates } = createPlayer({ output: out });
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  // one key press is 1 dB: 10 device steps
+  t.deepEqual(calls[0]?.args, ["output-1", "relative_step", 10]);
+  t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 68 }]);
+});
+
+test("command: volume down uses the configured volume step", async (t) => {
+  const { player, calls, attributeUpdates, driver } = createPlayer({ output: output() });
+  (driver as { volumeStep?: number }).volumeStep = 3;
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeDown), uc.StatusCodes.Ok);
+  t.deepEqual(calls[0]?.args, ["output-1", "relative_step", -3]);
+  t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 17 }]);
+});
+
 test("command: volume sets an absolute value and updates the attribute", async (t) => {
   const { player, calls, attributeUpdates } = createPlayer({ output: output() });
   t.is(await player.command(uc.MediaPlayerCommands.Volume, { volume: 42 }), uc.StatusCodes.Ok);

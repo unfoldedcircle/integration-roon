@@ -15,6 +15,33 @@ export interface ChangeVolumeResult {
 }
 
 /**
+ * Number of device volume steps for one volume up / down command.
+ *
+ * - A configured number of steps is used as is.
+ * - Automatic (0): one command changes the volume by one unit (1 dB or 1 on a number scale), but at least by one device
+ *   step. A volume control with 0.1 dB steps changes by 10 steps, one with 0.5 dB steps by 2 steps and one with a step
+ *   of 1 or more by a single step. This matches the volume buttons of the Roon applications.
+ * - `incremental` volume controls only know up and down: always one step.
+ *
+ * @param {Volume} v The Roon volume object.
+ * @param {number} configuredSteps The configured number of steps, 0 for automatic.
+ * @returns {number} The number of device steps, 1 or more.
+ */
+export function calculateStepCount(v: Volume, configuredSteps: number = 0): number {
+  if (v.type === "incremental") {
+    return 1;
+  }
+  if (Number.isInteger(configuredSteps) && configuredSteps > 0) {
+    return configuredSteps;
+  }
+  const step = v.step;
+  if (typeof step !== "number" || !Number.isFinite(step) || step <= 0 || step >= 1) {
+    return 1;
+  }
+  return Math.max(1, Math.round(1 / step));
+}
+
+/**
  * Calculates the parameters for increasing the volume by one step.
  *
  * @param {Volume} v The Roon volume object.

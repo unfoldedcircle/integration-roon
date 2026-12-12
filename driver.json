@@ -2,7 +2,9 @@
   "driver_id": "uc_roon_driver",
   "version": "0.7.0",
   "min_core_api": "0.20.0",
-  "name": { "en": "Roon" },
+  "name": {
+    "en": "Roon"
+  },
   "icon": "uc:music",
   "description": {
     "en": "Control Roon with Remote Two/3.",
@@ -76,6 +78,22 @@
               "pl": "- Integracja włączy rozszerzenie dla Roon w Twojej sieci.\n- Rozszerzenie musi zostać autoryzowane w aplikacji Roon w sekcji _Ustawienia, Rozszerzenia_.\n- Wszystkie strefy Roon dostępne podczas konfiguracji są zapisywane w integracji.\n- Aby dodać lub usunąć strefę, konfigurację należy uruchomić ponownie.\n- Dla każdej strefy tworzona jest encja odtwarzacza multimediów do sterowania odtwarzaniem i wyświetlania okładek.",
               "hu": "- Az integráció bekapcsol egy bővítményt a Roon számára a hálózatodon.\n- A bővítményt engedélyezni kell a Roon alkalmazásban a _Beállítások, Bővítmények_ menüpont alatt.\n- A beállítás időpontjában elérhető összes Roon zóna mentésre kerül az integrációban.\n- Zóna hozzáadásához vagy eltávolításához a beállítást újra le kell futtatni.\n- Minden zónához létrejön egy médialejátszó entitás a lejátszás vezérléséhez és a borítóképek megjelenítéséhez."
             }
+          }
+        }
+      },
+      {
+        "id": "volume_step",
+        "label": {
+          "en": "Volume step per key press (0 = automatic)",
+          "de": "Lautstärkeschritt pro Tastendruck (0 = automatisch)"
+        },
+        "field": {
+          "number": {
+            "value": 0,
+            "min": 0,
+            "max": 20,
+            "steps": 1,
+            "decimals": 0
           }
         }
       }

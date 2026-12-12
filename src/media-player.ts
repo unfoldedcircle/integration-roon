@@ -23,6 +23,7 @@ import {
   splitMediaPath
 } from "./util.js";
 import {
+  calculateStepCount,
   calculateValueToPercentage,
   calculateVolumeAbsolute,
   calculateVolumeAfterSteps,
@@ -70,6 +71,11 @@ export interface RoonDriver {
    */
   getZoneOrOutputId(entityId: string): string;
   setEntityState(entityId: string, state: uc.MediaPlayerStates): void;
+  /**
+   * Number of device volume steps per volume up / down command, as configured in the setup.
+   * 0 or not set: chosen from the volume control of the output, see `calculateStepCount`.
+   */
+  readonly volumeStep?: number;
   updateEntityAttributes(entityId: string, attributes: uc.EntityAttributes): void;
 }
 
@@ -772,9 +778,11 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       queue.busy || this.volumeReconcileTimer !== undefined
         ? (this.expectedVolume.get(output!.output_id) ?? v.value)
         : v.value;
-    queue.step(delta);
+    // one key press can be more than one device step, e.g. with a 0.1 dB volume control
+    const steps = delta * calculateStepCount(v, this.roonDriver.volumeStep);
+    queue.step(steps);
     if (base !== undefined) {
-      this.updateExpectedVolume(output!, v, calculateVolumeAfterSteps(v, base, delta));
+      this.updateExpectedVolume(output!, v, calculateVolumeAfterSteps(v, base, steps));
     }
     return uc.StatusCodes.Ok;
   }

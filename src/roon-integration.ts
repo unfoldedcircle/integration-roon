@@ -23,6 +23,8 @@ import type {
 import { forEachSafe } from "./crash-guards.js";
 import { BrowseService } from "./roon-browse.js";
 import Config from "./config.js";
+import Settings, { parseVolumeStep } from "./settings.js";
+import fs from "fs";
 import {
   changedAttributes,
   convertImageToBase64,
@@ -43,6 +45,14 @@ const PAIRING_POLL_INTERVAL_MS = 500;
 /** Maximum time to wait for the Roon get_zones response during setup. */
 const GET_ZONES_TIMEOUT_MS = 10_000;
 
+/** Setup field: number of device volume steps per volume up / down command. */
+const SETUP_VOLUME_STEP = "volume_step";
+
+/** The parts of the driver metadata (driver.json) the driver modifies. */
+type DriverInfo = uc.DriverInfo & {
+  setup_data_schema?: { settings?: { id?: string; field?: { number?: { value?: number } } }[] };
+};
+
 export default class RoonDriver implements RoonDriverInterface {
   private driver: uc.IntegrationAPI;
   private readonly roon: RoonApi;
@@ -52,6 +62,11 @@ export default class RoonDriver implements RoonDriverInterface {
   public browseService: BrowseService | null = null;
   public roonPaired = false;
   private config: Config;
+  private settings: Settings;
+  /** Driver metadata as announced to the Remote: the setup defaults are kept in sync with the stored settings. */
+  private driverInfo: DriverInfo | undefined;
+  /** Volume step entered in the running setup, stored when setup completes. */
+  private pendingVolumeStep: number | undefined;
   private setupAborted = false;
   private static imageConfig: RoonImageOptions = {
     scale: "fit",
@@ -62,7 +77,9 @@ export default class RoonDriver implements RoonDriverInterface {
 
   constructor() {
     this.driver = new uc.IntegrationAPI();
-    this.driver.init("driver.json", this.handleDriverSetup.bind(this));
+    this.settings = new Settings(this.driver.getConfigDirPath());
+    this.driverInfo = this.loadDriverInfo("driver.json");
+    this.driver.init(this.driverInfo ?? "driver.json", this.handleDriverSetup.bind(this));
     this.config = new Config(this.driver.getConfigDirPath());
     this.initLocalZones();
     this.roon = new RoonApi({
@@ -104,6 +121,8 @@ export default class RoonDriver implements RoonDriverInterface {
     // successfully, so the user doesn't lose the configuration if setup fails or is aborted.
     log.info("Driver setup request, reconfigure: %s", msg.reconfigure);
     this.setupAborted = false;
+    // optional settings: missing or invalid values keep the stored setting
+    this.pendingVolumeStep = parseVolumeStep(msg.setupData?.[SETUP_VOLUME_STEP]);
     const img = convertImageToBase64("./assets/setupimg.png");
     if (!img) {
       log.error("Failed to convert image to base64");
@@ -134,6 +153,12 @@ export default class RoonDriver implements RoonDriverInterface {
     } catch (e) {
       log.error("Setup failed: cannot retrieve Roon zones: %s", e);
       return new uc.SetupError(uc.IntegrationSetupError.Other);
+    }
+    if (this.pendingVolumeStep !== undefined) {
+      log.info("Volume step setting: %d (0 = automatic)", this.pendingVolumeStep);
+      this.settings.setVolumeStep(this.pendingVolumeStep);
+      this.pendingVolumeStep = undefined;
+      this.updateSetupDefaults();
     }
     // TODO let user choose which Zones to add
     return new uc.SetupComplete();
@@ -582,6 +607,42 @@ export default class RoonDriver implements RoonDriverInterface {
     const configuredOutput = this.config.getZone(zoneId)?.outputs?.[0];
     const liveOutput = findZoneOutput(this.currentZone(zoneId), configuredOutput?.output_id);
     return liveOutput ?? configuredOutput;
+  }
+
+  public get volumeStep(): number {
+    return this.settings.volumeStep;
+  }
+
+  /**
+   * Load the driver metadata, so the setup defaults can show the stored settings.
+   *
+   * @return The driver metadata, or undefined if the file can't be read: the integration library then loads the file
+   *         itself and reports the error.
+   */
+  private loadDriverInfo(file: string): DriverInfo | undefined {
+    try {
+      this.driverInfo = JSON.parse(fs.readFileSync(file, "utf-8")) as DriverInfo;
+      this.updateSetupDefaults();
+      return this.driverInfo;
+    } catch (e) {
+      log.error("Cannot load %s: %s", file, e);
+      return undefined;
+    }
+  }
+
+  /**
+   * Show the stored settings as default values in the setup screen, e.g. when the user reconfigures the integration.
+   */
+  private updateSetupDefaults() {
+    const settings = this.driverInfo?.setup_data_schema?.settings;
+    if (!Array.isArray(settings)) {
+      return;
+    }
+    for (const setting of settings) {
+      if (setting?.id === SETUP_VOLUME_STEP && setting.field?.number) {
+        setting.field.number.value = this.settings.volumeStep;
+      }
+    }
   }
 
   public getZoneOrOutputId(entityId: string): string {
