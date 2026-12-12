@@ -15,6 +15,7 @@ function createTestPlayer(browseServicePartial: Partial<BrowseService>): RoonMed
       ...browseServicePartial
     } as BrowseService,
     getDefaultZoneOutput: () => undefined,
+    getZoneOrOutputId: (entityId: string) => entityId,
     setEntityState: () => {},
     updateEntityAttributes: () => {}
   };

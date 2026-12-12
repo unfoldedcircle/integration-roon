@@ -62,6 +62,13 @@ export interface RoonDriver {
   readonly roonTransport: RoonApiTransport | null;
   readonly browseService: BrowseService | null;
   getDefaultZoneOutput(zoneId: string): Output | undefined;
+  /**
+   * The Roon `zone_or_output_id` to address the zone of an entity in transport and browse requests.
+   *
+   * This is the output the entity is bound to: Roon resolves it to the zone currently containing the output, which
+   * keeps working if the output is grouped with other outputs. Falls back to the entity ID (the configured zone ID).
+   */
+  getZoneOrOutputId(entityId: string): string;
   setEntityState(entityId: string, state: uc.MediaPlayerStates): void;
   updateEntityAttributes(entityId: string, attributes: uc.EntityAttributes): void;
 }
@@ -171,6 +178,11 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     super(zoneId, name, params);
   }
 
+  /** The Roon `zone_or_output_id` addressing the zone this entity currently belongs to. */
+  private get zoneOrOutputId(): string {
+    return this.roonDriver.getZoneOrOutputId(this.id);
+  }
+
   /**
    * Updates the standby support flag based on Roon zone data.
    *
@@ -255,12 +267,14 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
             log.warn(`Seek parameter media_position is not a valid position: ${params?.media_position}`);
             return uc.StatusCodes.BadRequest;
           }
-          return await this.transportCall("seek", (transport, cb) => transport.seek(this.id, "absolute", position, cb));
+          return await this.transportCall("seek", (transport, cb) =>
+            transport.seek(this.zoneOrOutputId, "absolute", position, cb)
+          );
         }
         case uc.MediaPlayerCommands.Shuffle: {
           const shuffle = !!params?.shuffle;
           return await this.transportCall("shuffle", (transport, cb) =>
-            transport.change_settings(this.id, { shuffle }, cb)
+            transport.change_settings(this.zoneOrOutputId, { shuffle }, cb)
           );
         }
         case uc.MediaPlayerCommands.Repeat: {
@@ -270,7 +284,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
             return uc.StatusCodes.BadRequest;
           }
           return await this.transportCall("repeat", (transport, cb) =>
-            transport.change_settings(this.id, { loop }, cb)
+            transport.change_settings(this.zoneOrOutputId, { loop }, cb)
           );
         }
         case uc.MediaPlayerCommands.PlayMedia: {
@@ -294,7 +308,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
             // Roon quirk: a media_id returned from a search requires matching hierarchy.
             const hierarchy: RoonApiBrowseHierarchy = mediaType === "search" ? "search" : "browse";
 
-            return await this.roonDriver.browseService.playItemById(this.id, itemKey, hierarchy);
+            return await this.roonDriver.browseService.playItemById(this.zoneOrOutputId, itemKey, hierarchy);
           } else {
             // media_id is a path matching the Roon menu structure
             const pathList = splitMediaPath(itemKey);
@@ -316,7 +330,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
                 break;
             }
 
-            return await this.roonDriver.browseService.playItemByPath(this.id, pathList, playAction);
+            return await this.roonDriver.browseService.playItemByPath(this.zoneOrOutputId, pathList, playAction);
           }
         }
         default:
@@ -888,7 +902,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
   }
 
   private async roonControl(control: ControlAction): Promise<uc.StatusCodes> {
-    return await this.transportCall(control, (transport, cb) => transport.control(this.id, control, cb));
+    return await this.transportCall(control, (transport, cb) => transport.control(this.zoneOrOutputId, control, cb));
   }
 
   /**

@@ -12,6 +12,7 @@ import { StatusCodes } from "@unfoldedcircle/integration-api";
 import type { Zone } from "node-roon-api";
 import { type RoonDriver, RoonMediaPlayer } from "./media-player.js";
 import { calculateVolumeToPercentage } from "./volume.js";
+import { findZoneOutput } from "./zone-mapping.js";
 
 export const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -57,7 +58,7 @@ export type ImageUrlResolver = (imageKey: string) => string | undefined | null;
  * @param zone the Roon zone.
  * @param imageUrl optional resolver for the now-playing image key.
  */
-export const mediaPlayerAttributesFromZone = (zone: Zone, imageUrl?: ImageUrlResolver) => {
+export const mediaPlayerAttributesFromZone = (zone: Zone, imageUrl?: ImageUrlResolver, outputId?: string) => {
   const attr: uc.EntityAttributes = {};
 
   if (!zone) {
@@ -70,8 +71,11 @@ export const mediaPlayerAttributesFromZone = (zone: Zone, imageUrl?: ImageUrlRes
   // Logic from Home Assistant: power state from source control (if supported)
   let powerOff = false;
   let standbyFound = false;
-  if (zone.outputs) {
-    for (const output of zone.outputs) {
+  // Power state, volume and mute belong to an output. In a grouped zone, use the output of the entity.
+  const entityOutput = outputId ? findZoneOutput(zone, outputId) : undefined;
+  const powerOutputs = entityOutput ? [entityOutput] : zone.outputs;
+  if (powerOutputs) {
+    for (const output of powerOutputs) {
       if (output.source_controls) {
         for (const source of output.source_controls) {
           if (source.supports_standby && source.status !== "indeterminate") {
@@ -110,7 +114,7 @@ export const mediaPlayerAttributesFromZone = (zone: Zone, imageUrl?: ImageUrlRes
   }
   attr[uc.MediaPlayerAttributes.State] = state;
 
-  const volume = zone.outputs?.[0]?.volume;
+  const volume = (entityOutput ?? zone.outputs?.[0])?.volume;
   if (volume) {
     // volume
     if (volume.type !== "incremental") {
@@ -212,9 +216,11 @@ export function changedAttributes(
  * @param {Zone} zone The Roon zone to check.
  * @returns {boolean} true if standby is supported.
  */
-export function getStandbySupport(zone: Zone): boolean {
-  if (zone.outputs) {
-    for (const output of zone.outputs) {
+export function getStandbySupport(zone: Zone, outputId?: string): boolean {
+  const entityOutput = outputId ? findZoneOutput(zone, outputId) : undefined;
+  const outputs = entityOutput ? [entityOutput] : zone.outputs;
+  if (outputs) {
+    for (const output of outputs) {
       if (output.source_controls) {
         for (const source of output.source_controls) {
           if (source.supports_standby && source.status !== "indeterminate") {
