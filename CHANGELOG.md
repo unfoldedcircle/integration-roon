@@ -21,6 +21,7 @@ _Changes in the next release_
 - New setup option "Volume up / down and mute change all outputs of a grouped zone", off by default. When enabled, volume up / down changes all outputs of a grouped zone, each by its own step size, and mute / unmute applies to all of them, like the volume keyboard shortcuts in the Roon apps. The volume slider and the shown volume stay per output. When disabled, volume and mute only change the output of the entity, as before.
 - New setup option "Volume step per key press": number of device volume steps per volume up / down command. The default 0 selects the step automatically.
 - Live radio stations are reported with media type `radio`, music with `music` ([#45](https://github.com/unfoldedcircle/integration-roon/issues/45)). A live stream no longer reports a media position: Roon only provides the time since playback started, which was shown without a duration. Seeking in a live stream returns a bad request error instead of a server error.
+- Faster playback and browsing of path-based media IDs in large libraries: lists are searched in pages of 1000 items and the position of a path element is remembered for the next time.
 
 ### Fixed
 

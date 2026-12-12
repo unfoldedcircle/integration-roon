@@ -319,6 +319,52 @@ test("playItemByPath: a path ending at an action (live radio station) starts pla
   t.is(await service.playItemByPath("zone-1", ["My Live Radio", "Unknown Station"]), uc.StatusCodes.NotFound);
 });
 
+test("path resolution: scans large lists in big pages and remembers the position of an element", async (t) => {
+  const albums = Array.from({ length: 2500 }, (_, i) => playable(`Album ${i}`));
+  const tree = list("Explore", [list("Library", [list("Albums", albums)])]);
+  const fake = new FakeRoonBrowse(0, tree);
+  const service = createService(fake);
+  const loads = () => fake.requests.filter((r) => r.type === "load").length;
+
+  // first resolution: Library (1 load), Albums (1 load), Album 2400 is on the third page of 1000 (3 loads)
+  let before = loads();
+  t.is(typeof (await service.resolveMediaKeyFromPath(["Library", "Albums", "Album 2400"], "browse")), "string");
+  t.is(loads() - before, 5);
+
+  // second resolution: one load per level at the remembered position
+  before = loads();
+  t.is(typeof (await service.resolveMediaKeyFromPath(["Library", "Albums", "Album 2400"], "browse")), "string");
+  t.is(loads() - before, 3);
+
+  // the library changed: the element is no longer at the remembered position, it is found by scanning again
+  albums.unshift(playable("New Album"));
+  before = loads();
+  t.is(typeof (await service.resolveMediaKeyFromPath(["Library", "Albums", "Album 2400"], "browse")), "string");
+  t.is(loads() - before, 2 + 1 + 3);
+  t.is(await service.playItemByPath("zone-1", ["Library", "Albums", "Album 2400"]), uc.StatusCodes.Ok);
+  t.is(fake.executed.at(-1)?.title, "Play Now");
+
+  // an element which no longer exists
+  albums.splice(
+    albums.findIndex((a) => a.title === "Album 2400"),
+    1
+  );
+  t.is(await service.resolveMediaKeyFromPath(["Library", "Albums", "Album 2400"], "browse"), uc.StatusCodes.NotFound);
+  // and other elements are still found
+  t.is(typeof (await service.resolveMediaKeyFromPath(["Library", "Albums", "Album 7"], "browse")), "string");
+});
+
+test("path resolution: with equal titles the first item is used", async (t) => {
+  const tree = list("Explore", [list("Playlists", [list("Mix", [action("first")]), list("Mix", [action("second")])])]);
+  const fake = new FakeRoonBrowse(0, tree);
+  const service = createService(fake);
+  for (let i = 0; i < 2; i++) {
+    const result = await service.browsePathAndLoad(["Playlists", "Mix"], 0, 10);
+    t.not(typeof result, "number");
+    t.is((result as BrowseAndLoadResult).items[0]?.title, "first");
+  }
+});
+
 test("mixed parallel browse, search and play requests don't interfere", async (t) => {
   const fake = new FakeRoonBrowse();
   const service = createService(fake);

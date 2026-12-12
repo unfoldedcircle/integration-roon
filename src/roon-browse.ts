@@ -14,6 +14,13 @@ import log from "./loggers.js";
 import { mapRoonErrorToStatusCode } from "./util.js";
 
 const PAGE_SIZE = 100;
+/**
+ * Page size for scanning a list for a path element. A Roon Core returns 1000 items about as fast as 100 (measured:
+ * ~35 ms vs. ~15 ms), so a large list is resolved with a tenth of the requests.
+ */
+const PATH_SCAN_PAGE_SIZE = 1000;
+/** Maximum number of remembered item positions for path resolution. */
+const PATH_INDEX_CACHE_SIZE = 500;
 
 /** Default timeout for a single Roon browse or load request. */
 export const BROWSE_REQUEST_TIMEOUT_MS = 10_000;
@@ -66,6 +73,8 @@ function roonRequest<T>(invoke: (cb: (err: string | false, result: T) => void) =
  */
 export class BrowseService {
   private queue: Promise<unknown> = Promise.resolve();
+  /** Position of path elements in their list, as found by the last path resolution. Key: hierarchy and path. */
+  private readonly pathIndexCache = new Map<string, number>();
 
   constructor(
     private browseApi: RoonApiBrowse,
@@ -231,27 +240,50 @@ export class BrowseService {
       let items: Item[] = [];
       let lastFoundItem: Item | undefined;
 
-      for (const element of path) {
+      for (const [level, element] of path.entries()) {
         let found: Item | undefined;
         let searched = 0;
 
         log.debug(`Looking for: ${element}`);
+
+        // A path stored in a button mapping is resolved again and again: try the position where the element was found
+        // the last time. The title is verified, so a changed library only costs the additional request.
+        const cacheKey = JSON.stringify([hierarchy, ...path.slice(0, level + 1)]);
+        const cachedIndex = this.pathIndexCache.get(cacheKey);
+        if (cachedIndex !== undefined) {
+          if (cachedIndex < totalCount) {
+            const loadResult = await this.load({
+              hierarchy,
+              multi_session_key: multiSessionKey,
+              offset: cachedIndex,
+              count: 1
+            });
+            const item = loadResult.items?.[0];
+            if (item?.title === element) {
+              found = item;
+            }
+          }
+          if (!found) {
+            this.pathIndexCache.delete(cacheKey);
+          }
+        }
 
         while (searched < totalCount && !found) {
           const loadResult = await this.load({
             hierarchy,
             multi_session_key: multiSessionKey,
             offset: searched,
-            count: PAGE_SIZE
+            count: PATH_SCAN_PAGE_SIZE
           });
 
           items = loadResult.items ?? [];
           for (const item of items) {
-            searched++;
             if (item.title === element) {
               found = item;
+              this.rememberPathIndex(cacheKey, searched);
               break;
             }
+            searched++;
           }
 
           if (items.length === 0) {
@@ -304,6 +336,20 @@ export class BrowseService {
       log.error(`Error resolving path ${JSON.stringify(path)}: ${e}`);
       return mapRoonErrorToStatusCode(e);
     }
+  }
+
+  /**
+   * Remember the position of a path element in its list. The oldest entry is dropped if the cache is full.
+   */
+  private rememberPathIndex(cacheKey: string, index: number) {
+    this.pathIndexCache.delete(cacheKey);
+    if (this.pathIndexCache.size >= PATH_INDEX_CACHE_SIZE) {
+      const oldest = this.pathIndexCache.keys().next().value;
+      if (oldest !== undefined) {
+        this.pathIndexCache.delete(oldest);
+      }
+    }
+    this.pathIndexCache.set(cacheKey, index);
   }
 
   buildImageUrl(imageKey: string): string {
