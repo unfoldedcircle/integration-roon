@@ -30,6 +30,7 @@ import {
   convertImageToBase64,
   delay,
   getStandbySupport,
+  isLiveStream,
   mediaPlayerAttributesFromZone,
   newEntityFromZone
 } from "./util.js";
@@ -340,6 +341,10 @@ export default class RoonDriver implements RoonDriverInterface {
             (seekChange) => {
               // the seek position of a zone applies to all entities with an output in that zone
               const zone = this.roonTransport?.zone_by_zone_id(seekChange.zone_id);
+              if (isLiveStream(zone)) {
+                // no media position for a live stream: Roon reports the time since playback started
+                return;
+              }
               for (const entityId of this.entityIdsForZone(zone)) {
                 if (!this.driver.getConfiguredEntities().contains(entityId)) {
                   continue;

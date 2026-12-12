@@ -58,6 +58,20 @@ export type ImageUrlResolver = (imageKey: string) => string | undefined | null;
  * @param zone the Roon zone.
  * @param imageUrl optional resolver for the now-playing image key.
  */
+/**
+ * Check if a zone is playing a live stream, e.g. a live radio station.
+ *
+ * Roon doesn't mark live streams. They are recognized by the missing media length: a stream has no end, no seekable
+ * position and no next / previous item. The seek position reported by Roon is the time since playback started.
+ *
+ * @param zone The Roon zone.
+ * @return true if the zone has a now-playing item without a length.
+ */
+export function isLiveStream(zone: Zone | null | undefined): boolean {
+  const nowPlaying = zone?.now_playing;
+  return !!nowPlaying && !nowPlaying.length;
+}
+
 export const mediaPlayerAttributesFromZone = (zone: Zone, imageUrl?: ImageUrlResolver, outputId?: string) => {
   const attr: uc.EntityAttributes = {};
 
@@ -143,7 +157,8 @@ export const mediaPlayerAttributesFromZone = (zone: Zone, imageUrl?: ImageUrlRes
     if (nowPlaying.length) {
       mediaDuration = nowPlaying.length;
     }
-    if (nowPlaying.seek_position) {
+    // A live stream has no position within the media: Roon reports the time since playback started.
+    if (nowPlaying.seek_position && !isLiveStream(zone)) {
       mediaPosition = nowPlaying.seek_position;
     }
     if (nowPlaying.image_key && imageUrl) {
@@ -157,6 +172,12 @@ export const mediaPlayerAttributesFromZone = (zone: Zone, imageUrl?: ImageUrlRes
   attr[uc.MediaPlayerAttributes.MediaDuration] = mediaDuration;
   attr[uc.MediaPlayerAttributes.MediaPosition] = mediaPosition;
   attr[uc.MediaPlayerAttributes.MediaImageUrl] = mediaImageUrl;
+  // empty if nothing is playing: never `undefined`, the Remote would keep showing the previous value
+  attr[uc.MediaPlayerAttributes.MediaType] = !nowPlaying
+    ? ""
+    : isLiveStream(zone)
+      ? uc.KnownMediaContentType.Radio
+      : uc.KnownMediaContentType.Music;
 
   attr[uc.MediaPlayerAttributes.Shuffle] = !!zone.settings?.shuffle;
   attr[uc.MediaPlayerAttributes.Repeat] = getRepeatMode(zone);
@@ -259,6 +280,7 @@ export function newEntityFromZone(zone: Zone, driver: RoonDriver, emptyAttribute
     uc.MediaPlayerFeatures.MediaArtist,
     uc.MediaPlayerFeatures.MediaAlbum,
     uc.MediaPlayerFeatures.MediaImageUrl,
+    uc.MediaPlayerFeatures.MediaType,
     uc.MediaPlayerFeatures.Shuffle,
     uc.MediaPlayerFeatures.Repeat,
     uc.MediaPlayerFeatures.BrowseMedia,

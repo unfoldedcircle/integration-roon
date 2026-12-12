@@ -465,6 +465,17 @@ test("command seek: invalid position returns BadRequest without calling Roon", a
   t.is(calls.length, 0);
 });
 
+test("command seek: not possible in a live stream, returns BadRequest without calling Roon", async (t) => {
+  const { player, calls } = createPlayer({ output: output() });
+  player.attributes = { [uc.MediaPlayerAttributes.MediaType]: uc.KnownMediaContentType.Radio };
+  t.is(await player.command(uc.MediaPlayerCommands.Seek, { media_position: 30 }), uc.StatusCodes.BadRequest);
+  t.is(calls.length, 0);
+
+  player.attributes = { [uc.MediaPlayerAttributes.MediaType]: uc.KnownMediaContentType.Music };
+  t.is(await player.command(uc.MediaPlayerCommands.Seek, { media_position: 30 }), uc.StatusCodes.Ok);
+  t.is(calls.length, 1);
+});
+
 test("command seek: valid position is sent as absolute seek", async (t) => {
   const { player, calls } = createPlayer({});
   t.is(await player.command(uc.MediaPlayerCommands.Seek, { media_position: 42 }), uc.StatusCodes.Ok);
