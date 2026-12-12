@@ -404,6 +404,57 @@ function splitQuotedMediaPath(path: string): string[] {
   return result;
 }
 
+/** Default timeout for a single Roon request in milliseconds. */
+export const ROON_CALL_TIMEOUT_MS = 5000;
+
+/** Result callback of the Roon API: `false` on success, otherwise the Roon error name. */
+export type RoonCallback = (error: string | false) => void;
+
+/**
+ * Wraps a callback-based Roon API call in a promise with a timeout.
+ *
+ * The promise settles exactly once:
+ * - resolves when the Roon callback reports success,
+ * - rejects with `Error(<Roon error name>)` when the callback reports an error (e.g. `ZoneNotFound`, `NetworkError`),
+ * - rejects with `Error("Timeout")` when the callback isn't called within `timeoutMs`,
+ * - rejects with the thrown error if `invoke` throws synchronously.
+ *
+ * Use {@link mapRoonErrorToStatusCode} to convert the rejection into a status code.
+ *
+ * @param invoke Function performing the Roon call. It must pass the given callback to the Roon API.
+ * @param timeoutMs Timeout in milliseconds.
+ */
+export function roonCall(invoke: (cb: RoonCallback) => void, timeoutMs: number = ROON_CALL_TIMEOUT_MS): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error("Timeout"));
+      }
+    }, timeoutMs);
+
+    const done = (error: unknown) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      if (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      } else {
+        resolve();
+      }
+    };
+
+    try {
+      invoke((error) => done(error));
+    } catch (e: unknown) {
+      done(e ?? new Error("Unknown error"));
+    }
+  });
+}
+
 /**
  * Maps a Roon error (either an Error object or a string) to a UC StatusCodes.
  *
@@ -416,6 +467,8 @@ export function mapRoonErrorToStatusCode(e: unknown): StatusCodes {
   switch (message) {
     case "ZoneNotFound":
     case "ServiceUnavailable":
+    case "Timeout":
+    case "NetworkError":
       return StatusCodes.ServiceUnavailable;
     case "InvalidItemKey":
       return StatusCodes.BadRequest;

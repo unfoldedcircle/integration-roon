@@ -384,6 +384,12 @@ export default class RoonDriver implements RoonDriverInterface {
   }
 
   private async handleRoonCorePaired(core: Core) {
+    if (this.roonCore && this.roonCore.core_id !== core.core_id) {
+      log.warn(
+        `Ignoring pairing of Roon Core ${core.core_id} ${core.display_name}: already paired with ${this.roonCore.core_id} ${this.roonCore.display_name}`
+      );
+      return;
+    }
     this.roonCore = core;
     this.roonPaired = true;
     this.roonTransport = core.services.RoonApiTransport as RoonApiTransport;
@@ -401,8 +407,13 @@ export default class RoonDriver implements RoonDriverInterface {
     await this.subscribeRoonZones();
   }
 
-  private handleRoonCoreUnpaired() {
-    log.info("Roon Core unpaired");
+  private handleRoonCoreUnpaired(core: Core) {
+    // The Roon API reports every lost core, not only the paired one
+    if (!this.roonCore || core?.core_id !== this.roonCore.core_id) {
+      log.info(`Ignoring unpairing of Roon Core ${core?.core_id} ${core?.display_name}: not the paired core`);
+      return;
+    }
+    log.info(`Roon Core unpaired: ${core.core_id} ${core.display_name}`);
     this.roonPaired = false;
     this.roonCore = null;
     this.roonTransport = null;
@@ -486,8 +497,14 @@ export default class RoonDriver implements RoonDriverInterface {
     }
   }
 
+  /**
+   * Get the default output of a zone.
+   *
+   * Uses the live zone from the Roon transport subscription. The zone stored during setup is only a fallback, e.g.,
+   * if the zone subscription hasn't been established yet: its volume and source control information might be outdated.
+   */
   public getDefaultZoneOutput(zoneId: string): Output | undefined {
-    return this.config.getZone(zoneId)?.outputs?.[0];
+    return this.roonTransport?.zone_by_zone_id(zoneId)?.outputs?.[0] ?? this.config.getZone(zoneId)?.outputs?.[0];
   }
 
   public setEntityState(entityId: string, state: uc.MediaPlayerStates) {

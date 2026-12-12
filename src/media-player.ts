@@ -10,11 +10,18 @@ import { KnownMediaClass, KnownMediaContentType, SearchResult } from "@unfoldedc
 import { type MediaContentType } from "@unfoldedcircle/integration-api";
 import log from "./loggers.js";
 
-import type { ControlAction, LoopSetting, Output, Volume } from "node-roon-api";
+import type { ControlAction, LoopSetting, Output, SourceControl, Volume } from "node-roon-api";
 import RoonApiTransport from "node-roon-api-transport";
 import type { Item, RoonApiBrowseHierarchy, RoonApiBrowseOptions } from "node-roon-api-browse";
 import type { BrowseAndLoadResult, BrowseService } from "./roon-browse.js";
-import { createMediaPath, mapRoonErrorToStatusCode, MAX_MEDIA_ID_LENGTH, splitMediaPath } from "./util.js";
+import {
+  createMediaPath,
+  mapRoonErrorToStatusCode,
+  MAX_MEDIA_ID_LENGTH,
+  roonCall,
+  type RoonCallback,
+  splitMediaPath
+} from "./util.js";
 import {
   calculateVolumeAbsolute,
   calculateVolumeDown,
@@ -57,17 +64,49 @@ export interface RoonDriver {
  * Convert Remote Two/3 repeat mode to Roon loop setting.
  *
  * @param repeat The repeat mode from Remote Two/3.
- * @returns The corresponding Roon loop setting.
+ * @returns The corresponding Roon loop setting, or `undefined` if the repeat mode is not supported.
  */
-export function getLoopMode(repeat: string | undefined): LoopSetting {
+export function getLoopMode(repeat: unknown): LoopSetting | undefined {
   switch (repeat) {
+    case uc.RepeatMode.Off:
+      return "disabled";
     case uc.RepeatMode.All:
       return "loop";
     case uc.RepeatMode.One:
       return "loop_one";
     default:
-      return "disabled";
+      return undefined;
   }
+}
+
+/**
+ * Find the source control of an output that can be used for power on / standby.
+ *
+ * Same condition as the power state logic in `mediaPlayerAttributesFromZone`: the control must support standby
+ * and its status must not be `indeterminate`.
+ *
+ * @param output The Roon output.
+ * @returns The first usable source control, or `undefined` if there is none.
+ */
+export function findStandbyControl(output: Output | undefined): SourceControl | undefined {
+  return output?.source_controls?.find((source) => source.supports_standby && source.status !== "indeterminate");
+}
+
+/**
+ * Parse the `media_position` parameter of the seek command.
+ *
+ * @returns The position in seconds, or `undefined` if the parameter is missing or not a finite number >= 0.
+ */
+export function parseSeekPosition(value: unknown): number | undefined {
+  let position: number;
+  if (typeof value === "number") {
+    position = value;
+  } else if (typeof value === "string" && value.trim() !== "") {
+    position = Number(value);
+  } else {
+    return undefined;
+  }
+  return Number.isFinite(position) && position >= 0 ? position : undefined;
 }
 
 /** Max length of the BrowseMediaItem `title`, `subtitle`, `artist` and `album` fields. */
@@ -118,6 +157,8 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
   /**
    * Updates the standby support flag based on Roon zone data.
    *
+   * Only used for logging: `on` / `off` look up the source control on the current default output.
+   *
    * @param supportsStandby true if the media player supports standby.
    */
   updateStandbySupport(supportsStandby: boolean) {
@@ -141,56 +182,12 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
 
     try {
       switch (cmdId) {
-        case uc.MediaPlayerCommands.On: {
-          const output = this.roonDriver.getDefaultZoneOutput(this.id);
-          if (!this._supportsStandby || !output?.source_controls) {
-            return await this.roonControl("play");
-          }
-          for (const source of output.source_controls) {
-            if (source.supports_standby && source.status !== "indeterminate") {
-              return await new Promise((resolve) => {
-                this.roonDriver.roonTransport?.convenience_switch(
-                  output.output_id,
-                  { control_key: source.control_key },
-                  (error: string | false) => {
-                    if (error) {
-                      log.error(`Error on convenience switch: ${error}`);
-                      resolve(mapRoonErrorToStatusCode(error));
-                    } else {
-                      resolve(uc.StatusCodes.Ok);
-                    }
-                  }
-                );
-              });
-            }
-          }
-          break;
-        }
-        case uc.MediaPlayerCommands.Off: {
-          const output = this.roonDriver.getDefaultZoneOutput(this.id);
-          if (!this._supportsStandby || !output?.source_controls) {
-            return await this.roonControl("stop");
-          }
-          for (const source of output.source_controls) {
-            if (source.supports_standby && source.status !== "indeterminate") {
-              return await new Promise((resolve) => {
-                this.roonDriver.roonTransport?.standby(
-                  output.output_id,
-                  { control_key: source.control_key },
-                  (error: string | false) => {
-                    if (error) {
-                      log.error(`Error on standby: ${error}`);
-                      resolve(mapRoonErrorToStatusCode(error));
-                    } else {
-                      resolve(uc.StatusCodes.Ok);
-                    }
-                  }
-                );
-              });
-            }
-          }
-          break;
-        }
+        case uc.MediaPlayerCommands.On:
+          return await this.powerOn();
+
+        case uc.MediaPlayerCommands.Off:
+          return await this.powerOff();
+
         case uc.MediaPlayerCommands.Toggle: {
           const state = this.attributes?.[uc.MediaPlayerAttributes.State];
           const command =
@@ -202,11 +199,10 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         case uc.MediaPlayerCommands.Stop:
           return await this.roonControl("stop");
 
-        case uc.MediaPlayerCommands.PlayPause: {
-          const roonCmd =
-            this.attributes?.[uc.MediaPlayerAttributes.State] === uc.MediaPlayerStates.Playing ? "pause" : "play";
-          return await this.roonControl(roonCmd);
-        }
+        case uc.MediaPlayerCommands.PlayPause:
+          // Let Roon decide: the cached entity state might be stale
+          return await this.roonControl("playpause");
+
         case uc.MediaPlayerCommands.Next:
           return await this.roonControl("next");
 
@@ -228,66 +224,42 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
 
         case uc.MediaPlayerCommands.MuteToggle: {
           const output = this.roonDriver.getDefaultZoneOutput(this.id);
-          if (output) {
-            const roonCmd = this.attributes?.[uc.MediaPlayerAttributes.Muted] ? "unmute" : "mute";
-            return await new Promise((resolve) => {
-              this.roonDriver.roonTransport?.mute(output.output_id, roonCmd, (error: string | false) => {
-                if (error) {
-                  log.error(`Error on ${roonCmd} media player: ${error}`);
-                  resolve(mapRoonErrorToStatusCode(error));
-                } else {
-                  resolve(uc.StatusCodes.Ok);
-                }
-              });
-            });
+          if (!output) {
+            return uc.StatusCodes.ServiceUnavailable;
           }
-          return uc.StatusCodes.ServiceUnavailable;
+          const roonCmd = this.attributes?.[uc.MediaPlayerAttributes.Muted] ? "unmute" : "mute";
+          return await this.transportCall(roonCmd, (transport, cb) => transport.mute(output.output_id, roonCmd, cb));
         }
-        case uc.MediaPlayerCommands.Seek:
-          return await new Promise((resolve) => {
-            this.roonDriver.roonTransport?.seek(
-              this.id,
-              "absolute",
-              Number(params?.media_position),
-              (error: string | false) => {
-                if (error) {
-                  log.error(`Error seeking media player: ${error}`);
-                  resolve(mapRoonErrorToStatusCode(error));
-                } else {
-                  resolve(uc.StatusCodes.Ok);
-                }
-              }
-            );
-          });
+        case uc.MediaPlayerCommands.Seek: {
+          const position = parseSeekPosition(params?.media_position);
+          if (position === undefined) {
+            log.warn(`Seek parameter media_position is not a valid position: ${params?.media_position}`);
+            return uc.StatusCodes.BadRequest;
+          }
+          return await this.transportCall("seek", (transport, cb) => transport.seek(this.id, "absolute", position, cb));
+        }
         case uc.MediaPlayerCommands.Shuffle: {
           const shuffle = !!params?.shuffle;
-          return await new Promise((resolve) => {
-            this.roonDriver.roonTransport?.change_settings(this.id, { shuffle }, (error: string | false) => {
-              if (error) {
-                log.error(`Shuffle error: ${error}`);
-                resolve(mapRoonErrorToStatusCode(error));
-              } else {
-                resolve(uc.StatusCodes.Ok);
-              }
-            });
-          });
+          return await this.transportCall("shuffle", (transport, cb) =>
+            transport.change_settings(this.id, { shuffle }, cb)
+          );
         }
         case uc.MediaPlayerCommands.Repeat: {
-          const repeat = params?.repeat?.toString();
-          const loop = getLoopMode(repeat);
-          return await new Promise((resolve) => {
-            this.roonDriver.roonTransport?.change_settings(this.id, { loop }, (error: string | false) => {
-              if (error) {
-                log.error(`Repeat error: ${error}`);
-                resolve(mapRoonErrorToStatusCode(error));
-              } else {
-                resolve(uc.StatusCodes.Ok);
-              }
-            });
-          });
+          const loop = getLoopMode(params?.repeat);
+          if (!loop) {
+            log.warn(`Repeat parameter is not a valid repeat mode: ${params?.repeat}`);
+            return uc.StatusCodes.BadRequest;
+          }
+          return await this.transportCall("repeat", (transport, cb) =>
+            transport.change_settings(this.id, { loop }, cb)
+          );
         }
         case uc.MediaPlayerCommands.PlayMedia: {
-          const itemKey = params?.media_id as string;
+          if (typeof params?.media_id !== "string" || params.media_id === "") {
+            log.warn(`Play media parameter media_id is missing or not a string: ${params?.media_id}`);
+            return uc.StatusCodes.BadRequest;
+          }
+          const itemKey = params.media_id;
           const mediaType = params?.media_type as string;
           const action = params?.action as string;
 
@@ -336,8 +308,6 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       log.error("Error executing command %s: %s", cmdId, e);
       return mapRoonErrorToStatusCode(e);
     }
-
-    return uc.StatusCodes.Ok;
   }
 
   async search(search: uc.SearchOptions): Promise<uc.StatusCodes | uc.SearchResult> {
@@ -778,29 +748,78 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     how: "absolute" | "relative" | "relative_step",
     value: number
   ): Promise<uc.StatusCodes> {
-    return new Promise((resolve, reject) => {
-      log.debug("Changing volume for output '%s' with %s: %s", output.display_name, how, value);
-      this.roonDriver.roonTransport?.change_volume(output, how, value, (error: string | false) => {
-        if (error) {
-          log.error("Change volume error: %s", error);
-          resolve(mapRoonErrorToStatusCode(error));
-        } else {
-          resolve(uc.StatusCodes.Ok);
-        }
-      });
-    });
+    log.debug("Changing volume for output '%s' with %s: %s", output.display_name, how, value);
+    return await this.transportCall("change volume", (transport, cb) =>
+      transport.change_volume(output, how, value, cb)
+    );
   }
 
   private async roonControl(control: ControlAction): Promise<uc.StatusCodes> {
-    return new Promise((resolve) => {
-      this.roonDriver.roonTransport?.control(this.id, control, (error: string | false) => {
-        if (error) {
-          log.error(`Media player ${control} command error: ${error}`);
-          resolve(mapRoonErrorToStatusCode(error));
-        } else {
-          resolve(uc.StatusCodes.Ok);
-        }
-      });
-    });
+    return await this.transportCall(control, (transport, cb) => transport.control(this.id, control, cb));
+  }
+
+  /**
+   * Power on: take the output out of standby with its source control, or start playback if there is no usable source control.
+   */
+  private async powerOn(): Promise<uc.StatusCodes> {
+    const output = this.roonDriver.getDefaultZoneOutput(this.id);
+    const source = findStandbyControl(output);
+    if (!output || !source) {
+      this.logNoStandbyControl("on", "play");
+      return await this.roonControl("play");
+    }
+    return await this.transportCall("convenience switch", (transport, cb) =>
+      transport.convenience_switch(output.output_id, { control_key: source.control_key }, cb)
+    );
+  }
+
+  /**
+   * Power off: put the output in standby with its source control, or stop playback if there is no usable source control.
+   */
+  private async powerOff(): Promise<uc.StatusCodes> {
+    const output = this.roonDriver.getDefaultZoneOutput(this.id);
+    const source = findStandbyControl(output);
+    if (!output || !source) {
+      this.logNoStandbyControl("off", "stop");
+      return await this.roonControl("stop");
+    }
+    return await this.transportCall("standby", (transport, cb) =>
+      transport.standby(output.output_id, { control_key: source.control_key }, cb)
+    );
+  }
+
+  private logNoStandbyControl(command: string, fallback: ControlAction) {
+    if (this._supportsStandby) {
+      log.info(
+        "No usable standby source control on the default output of %s: sending %s for %s",
+        this.id,
+        fallback,
+        command
+      );
+    }
+  }
+
+  /**
+   * Execute a Roon transport call with a timeout and map the result to a status code.
+   *
+   * @param description Short description of the call for logging.
+   * @param invoke Function performing the transport call. It must pass the given callback to the transport.
+   */
+  private async transportCall(
+    description: string,
+    invoke: (transport: RoonApiTransport, cb: RoonCallback) => void
+  ): Promise<uc.StatusCodes> {
+    const transport = this.roonDriver.roonTransport;
+    if (!transport) {
+      log.error("RoonTransport is not available. Not executing %s for %s", description, this.id);
+      return uc.StatusCodes.ServiceUnavailable;
+    }
+    try {
+      await roonCall((cb) => invoke(transport, cb));
+      return uc.StatusCodes.Ok;
+    } catch (e: unknown) {
+      log.error("Media player %s error for %s: %s", description, this.id, e instanceof Error ? e.message : e);
+      return mapRoonErrorToStatusCode(e);
+    }
   }
 }
