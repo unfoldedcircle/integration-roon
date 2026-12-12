@@ -198,6 +198,28 @@ test("command: volume down uses the configured volume step", async (t) => {
   t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 17 }]);
 });
 
+test("command: mute and unmute are sent as discrete commands, mute_toggle uses the muted attribute", async (t) => {
+  const { player, calls } = createPlayer({ output: output() });
+  t.is(await player.command(uc.MediaPlayerCommands.Mute), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.Unmute), uc.StatusCodes.Ok);
+  // discrete commands don't depend on the current state
+  t.is(await player.command(uc.MediaPlayerCommands.Mute), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.MuteToggle), uc.StatusCodes.Ok);
+  t.deepEqual(
+    calls.map((c) => [c.method, ...c.args]),
+    [
+      ["mute", "output-1", "mute"],
+      ["mute", "output-1", "unmute"],
+      ["mute", "output-1", "mute"],
+      ["mute", "output-1", "mute"]
+    ]
+  );
+
+  const noOutput = createPlayer({});
+  t.is(await noOutput.player.command(uc.MediaPlayerCommands.Mute), uc.StatusCodes.ServiceUnavailable);
+  t.is(await noOutput.player.command(uc.MediaPlayerCommands.Unmute), uc.StatusCodes.ServiceUnavailable);
+});
+
 test("command: volume sets an absolute value and updates the attribute", async (t) => {
   const { player, calls, attributeUpdates } = createPlayer({ output: output() });
   t.is(await player.command(uc.MediaPlayerCommands.Volume, { volume: 42 }), uc.StatusCodes.Ok);

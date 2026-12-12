@@ -259,14 +259,15 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         case uc.MediaPlayerCommands.VolumeDown:
           return await this.volumeDown();
 
-        case uc.MediaPlayerCommands.MuteToggle: {
-          const output = this.roonDriver.getDefaultZoneOutput(this.id);
-          if (!output) {
-            return uc.StatusCodes.ServiceUnavailable;
-          }
-          const roonCmd = this.attributes?.[uc.MediaPlayerAttributes.Muted] ? "unmute" : "mute";
-          return await this.transportCall(roonCmd, (transport, cb) => transport.mute(output.output_id, roonCmd, cb));
-        }
+        case uc.MediaPlayerCommands.MuteToggle:
+          return await this.mute(this.attributes?.[uc.MediaPlayerAttributes.Muted] ? "unmute" : "mute");
+
+        case uc.MediaPlayerCommands.Mute:
+          return await this.mute("mute");
+
+        case uc.MediaPlayerCommands.Unmute:
+          return await this.mute("unmute");
+
         case uc.MediaPlayerCommands.Seek: {
           const position = parseSeekPosition(params?.media_position);
           if (position === undefined) {
@@ -907,6 +908,17 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       throw new Error("ServiceUnavailable");
     }
     return v;
+  }
+
+  /**
+   * Mute or unmute the output of this entity. In a grouped zone only this output is affected.
+   */
+  private async mute(how: "mute" | "unmute"): Promise<uc.StatusCodes> {
+    const output = this.roonDriver.getDefaultZoneOutput(this.id);
+    if (!output) {
+      return uc.StatusCodes.ServiceUnavailable;
+    }
+    return await this.transportCall(how, (transport, cb) => transport.mute(output.output_id, how, cb));
   }
 
   private async roonControl(control: ControlAction): Promise<uc.StatusCodes> {

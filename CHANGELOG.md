@@ -12,6 +12,7 @@ _Changes in the next release_
 ### Added
 
 - Support for Roon zone grouping: a media-player entity follows its Roon output when the output is grouped with other outputs or ungrouped again, instead of becoming unavailable. Grouped entities show the playback state of the group and control the group; volume, mute and power state stay per output. Based on [#92](https://github.com/unfoldedcircle/integration-roon/pull/92).
+- Discrete `mute` and `unmute` commands, in addition to `mute_toggle`.
 
 ### Changed
 

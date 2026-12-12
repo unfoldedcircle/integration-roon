@@ -247,6 +247,8 @@ function getRepeatMode(zone: Zone): uc.RepeatMode {
 export function newEntityFromZone(zone: Zone, driver: RoonDriver, emptyAttributes: boolean = false) {
   const features = [
     uc.MediaPlayerFeatures.MuteToggle,
+    uc.MediaPlayerFeatures.Mute,
+    uc.MediaPlayerFeatures.Unmute,
     uc.MediaPlayerFeatures.PlayPause,
     uc.MediaPlayerFeatures.Next,
     uc.MediaPlayerFeatures.Previous,
