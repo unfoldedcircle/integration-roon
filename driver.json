@@ -96,6 +96,29 @@
             "decimals": 0
           }
         }
+      },
+      {
+        "id": "group_volume",
+        "label": {
+          "en": "Volume up / down and mute change all outputs of a grouped zone",
+          "de": "Lauter / Leiser und Stummschaltung ändern alle Ausgänge einer gruppierten Zone",
+          "fr": "Volume +/- et sourdine agissent sur toutes les sorties d'une zone groupée",
+          "it": "Volume +/- e muto agiscono su tutte le uscite di una zona raggruppata",
+          "es": "Volumen +/- y silencio actúan sobre todas las salidas de una zona agrupada",
+          "pt": "Volume +/- e silêncio atuam em todas as saídas de uma zona agrupada",
+          "nl": "Volume +/- en dempen gelden voor alle uitgangen van een gegroepeerde zone",
+          "da": "Lydstyrke +/- og lydløs gælder for alle udgange i en grupperet zone",
+          "no": "Volum +/- og demping gjelder alle utganger i en gruppert sone",
+          "sv": "Volym +/- och ljud av gäller alla utgångar i en grupperad zon",
+          "fi": "Äänenvoimakkuus +/- ja mykistys koskevat kaikkia ryhmitetyn alueen lähtöjä",
+          "pl": "Głośność +/- i wyciszenie dotyczą wszystkich wyjść zgrupowanej strefy",
+          "hu": "A hangerő +/- és a némítás egy csoportosított zóna összes kimenetére vonatkozik"
+        },
+        "field": {
+          "checkbox": {
+            "value": false
+          }
+        }
       }
     ]
   },

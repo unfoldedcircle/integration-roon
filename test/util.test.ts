@@ -32,6 +32,7 @@ function createDriver(): RoonDriver {
       buildImageUrl: imageUrl
     } as BrowseService,
     getDefaultZoneOutput: () => undefined,
+    getGroupedOutputs: () => [],
     getZoneOrOutputId: (entityId: string) => entityId,
     setEntityState: () => {},
     updateEntityAttributes: () => {}

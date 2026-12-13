@@ -10,7 +10,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import type { Volume } from "node-roon-api";
-import Settings, { parseVolumeStep, VOLUME_STEP_AUTO, VOLUME_STEP_MAX } from "../src/settings.js";
+import Settings, { parseBoolean, parseVolumeStep, VOLUME_STEP_AUTO, VOLUME_STEP_MAX } from "../src/settings.js";
 import { calculateStepCount } from "../src/volume.js";
 
 function tempDir(t: { teardown: (fn: () => void) => void }): string {
@@ -27,6 +27,30 @@ test("parseVolumeStep: accepts integers 0..20 as number or string", (t) => {
   for (const invalid of [undefined, null, "", " ", "abc", -1, 21, 1.5, "2.5", NaN, {}, true]) {
     t.is(parseVolumeStep(invalid), undefined, `value: ${String(invalid)}`);
   }
+});
+
+test("parseBoolean: accepts booleans and true / false strings", (t) => {
+  t.true(parseBoolean(true));
+  t.false(parseBoolean(false));
+  t.true(parseBoolean("true"));
+  t.true(parseBoolean(" TRUE "));
+  t.false(parseBoolean("false"));
+  for (const invalid of [undefined, null, "", "yes", 1, 0, {}]) {
+    t.is(parseBoolean(invalid), undefined, `value: ${String(invalid)}`);
+  }
+});
+
+test("Settings: the group volume setting is off by default, stored and loaded again", (t) => {
+  const dir = tempDir(t);
+  t.false(new Settings(dir).groupVolume);
+  const settings = new Settings(dir);
+  t.true(settings.setVolumeStep(3));
+  t.true(settings.setGroupVolume(true));
+  const loaded = new Settings(dir);
+  t.true(loaded.groupVolume);
+  t.is(loaded.volumeStep, 3);
+  fs.writeFileSync(path.join(dir, "roon_settings.json"), '{"volume_step": 2, "group_volume": "x"}');
+  t.false(new Settings(dir).groupVolume);
 });
 
 test("Settings: defaults without a file, and no file is created by loading", (t) => {

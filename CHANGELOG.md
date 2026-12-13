@@ -17,6 +17,7 @@ _Changes in the next release_
 ### Changed
 
 - Volume up / down changes the volume by one unit (1 dB or 1 on a number scale) and at least by one device step. Outputs with a finer volume step, e.g. 0.1 dB, no longer need 10 key presses for 1 dB ([feature-and-bug-tracker#769](https://github.com/unfoldedcircle/feature-and-bug-tracker/issues/769)). Outputs with a volume step of 1 or more are not affected.
+- New setup option "Volume up / down and mute change all outputs of a grouped zone", off by default. When enabled, volume up / down changes all outputs of a grouped zone, each by its own step size, and mute / unmute applies to all of them, like the volume keyboard shortcuts in the Roon apps. The volume slider and the shown volume stay per output. When disabled, volume and mute only change the output of the entity, as before.
 - New setup option "Volume step per key press": number of device volume steps per volume up / down command. The default 0 selects the step automatically.
 
 ### Fixed

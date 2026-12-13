@@ -173,6 +173,7 @@ function createPlayer(browseService: BrowseService): RoonMediaPlayer {
     roonTransport: null,
     browseService,
     getDefaultZoneOutput: () => undefined,
+    getGroupedOutputs: () => [],
     getZoneOrOutputId: (entityId: string) => entityId,
     setEntityState: () => {},
     updateEntityAttributes: () => {}

@@ -23,7 +23,7 @@ import type {
 import { forEachSafe } from "./crash-guards.js";
 import { BrowseService } from "./roon-browse.js";
 import Config from "./config.js";
-import Settings, { parseVolumeStep } from "./settings.js";
+import Settings, { parseBoolean, parseVolumeStep } from "./settings.js";
 import fs from "fs";
 import {
   changedAttributes,
@@ -47,10 +47,14 @@ const GET_ZONES_TIMEOUT_MS = 10_000;
 
 /** Setup field: number of device volume steps per volume up / down command. */
 const SETUP_VOLUME_STEP = "volume_step";
+/** Setup field: volume up / down and mute change all outputs of a grouped zone. */
+const SETUP_GROUP_VOLUME = "group_volume";
 
 /** The parts of the driver metadata (driver.json) the driver modifies. */
 type DriverInfo = uc.DriverInfo & {
-  setup_data_schema?: { settings?: { id?: string; field?: { number?: { value?: number } } }[] };
+  setup_data_schema?: {
+    settings?: { id?: string; field?: { number?: { value?: number }; checkbox?: { value?: boolean } } }[];
+  };
 };
 
 export default class RoonDriver implements RoonDriverInterface {
@@ -67,6 +71,8 @@ export default class RoonDriver implements RoonDriverInterface {
   private driverInfo: DriverInfo | undefined;
   /** Volume step entered in the running setup, stored when setup completes. */
   private pendingVolumeStep: number | undefined;
+  /** Group volume setting of the running setup, stored when setup completes. */
+  private pendingGroupVolume: boolean | undefined;
   private setupAborted = false;
   private static imageConfig: RoonImageOptions = {
     scale: "fit",
@@ -123,6 +129,7 @@ export default class RoonDriver implements RoonDriverInterface {
     this.setupAborted = false;
     // optional settings: missing or invalid values keep the stored setting
     this.pendingVolumeStep = parseVolumeStep(msg.setupData?.[SETUP_VOLUME_STEP]);
+    this.pendingGroupVolume = parseBoolean(msg.setupData?.[SETUP_GROUP_VOLUME]);
     const img = convertImageToBase64("./assets/setupimg.png");
     if (!img) {
       log.error("Failed to convert image to base64");
@@ -158,8 +165,13 @@ export default class RoonDriver implements RoonDriverInterface {
       log.info("Volume step setting: %d (0 = automatic)", this.pendingVolumeStep);
       this.settings.setVolumeStep(this.pendingVolumeStep);
       this.pendingVolumeStep = undefined;
-      this.updateSetupDefaults();
     }
+    if (this.pendingGroupVolume !== undefined) {
+      log.info("Group volume setting: %s", this.pendingGroupVolume);
+      this.settings.setGroupVolume(this.pendingGroupVolume);
+      this.pendingGroupVolume = undefined;
+    }
+    this.updateSetupDefaults();
     // TODO let user choose which Zones to add
     return new uc.SetupComplete();
   }
@@ -609,8 +621,27 @@ export default class RoonDriver implements RoonDriverInterface {
     return liveOutput ?? configuredOutput;
   }
 
+  /**
+   * Get the other outputs in the live zone of an entity, if its output is grouped with other outputs.
+   *
+   * @param entityId The entity ID, which is the ID of the configured zone.
+   * @return The grouped outputs without the entity's own output, an empty array if the output isn't grouped.
+   */
+  public getGroupedOutputs(entityId: string): Output[] {
+    const outputId = entityOutputId(this.config.getZone(entityId));
+    const outputs = this.currentZone(entityId)?.outputs;
+    if (!outputId || !Array.isArray(outputs)) {
+      return [];
+    }
+    return outputs.filter((output) => output && output.output_id !== outputId);
+  }
+
   public get volumeStep(): number {
     return this.settings.volumeStep;
+  }
+
+  public get groupVolume(): boolean {
+    return this.settings.groupVolume;
   }
 
   /**
@@ -641,6 +672,9 @@ export default class RoonDriver implements RoonDriverInterface {
     for (const setting of settings) {
       if (setting?.id === SETUP_VOLUME_STEP && setting.field?.number) {
         setting.field.number.value = this.settings.volumeStep;
+      }
+      if (setting?.id === SETUP_GROUP_VOLUME && setting.field?.checkbox) {
+        setting.field.checkbox.value = this.settings.groupVolume;
       }
     }
   }
