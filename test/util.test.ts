@@ -6,6 +6,7 @@ import type { BrowseService } from "../src/roon-browse.js";
 import {
   attributeValueEquals,
   changedAttributes,
+  isLiveStream,
   mediaPlayerAttributesFromZone,
   newEntityFromZone,
   PLAY_MEDIA_ACTIONS
@@ -87,6 +88,45 @@ test("mediaPlayerAttributesFromZone: image URL is empty without image key or res
     ],
     ""
   );
+});
+
+test("isLiveStream: a now-playing item without a length is a live stream", (t) => {
+  t.true(isLiveStream(createZone({ one_line: { line1: "Radio" }, seek_position: 12 })));
+  t.true(isLiveStream(createZone({ one_line: { line1: "Radio" }, length: 0 })));
+  t.true(isLiveStream(createZone({ one_line: { line1: "Radio" }, length: null as unknown as number })));
+  t.false(isLiveStream(createZone({ one_line: { line1: "Track" }, length: 235 })));
+  // nothing playing
+  t.false(isLiveStream(createZone(undefined)));
+  t.false(isLiveStream(undefined));
+});
+
+test("mediaPlayerAttributesFromZone: a live radio station has media type radio and no position", (t) => {
+  // as reported by a Roon Core for a playing live radio station: no length, seek position counts the playing time
+  const attr = mediaPlayerAttributesFromZone(
+    createZone({
+      one_line: { line1: "Radio SRF Virus" },
+      three_line: { line1: "Radio SRF Virus", line2: "Artist - Title" },
+      seek_position: 42,
+      length: null as unknown as number
+    })
+  );
+  t.is(attr[uc.MediaPlayerAttributes.MediaType], uc.KnownMediaContentType.Radio);
+  t.is(attr[uc.MediaPlayerAttributes.MediaPosition], 0);
+  t.is(attr[uc.MediaPlayerAttributes.MediaDuration], 0);
+  t.is(attr[uc.MediaPlayerAttributes.MediaTitle], "Radio SRF Virus");
+});
+
+test("mediaPlayerAttributesFromZone: a track has media type music and its position", (t) => {
+  const attr = mediaPlayerAttributesFromZone(
+    createZone({ three_line: { line1: "Title" }, seek_position: 42, length: 235 })
+  );
+  t.is(attr[uc.MediaPlayerAttributes.MediaType], uc.KnownMediaContentType.Music);
+  t.is(attr[uc.MediaPlayerAttributes.MediaPosition], 42);
+  t.is(attr[uc.MediaPlayerAttributes.MediaDuration], 235);
+});
+
+test("mediaPlayerAttributesFromZone: media type is empty if nothing is playing", (t) => {
+  t.is(mediaPlayerAttributesFromZone(createZone(undefined))[uc.MediaPlayerAttributes.MediaType], "");
 });
 
 test("mediaPlayerAttributesFromZone: falls back to two_line without three_line", (t) => {

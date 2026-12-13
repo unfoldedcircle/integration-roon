@@ -306,6 +306,11 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
             log.warn(`Seek parameter media_position is not a valid position: ${params?.media_position}`);
             return uc.StatusCodes.BadRequest;
           }
+          if (this.attributes?.[uc.MediaPlayerAttributes.MediaType] === uc.KnownMediaContentType.Radio) {
+            // Roon rejects the request with an error: answer right away
+            log.info("Seek is not possible in a live stream: %s", this.id);
+            return uc.StatusCodes.BadRequest;
+          }
           return await this.transportCall("seek", (transport, cb) =>
             transport.seek(this.zoneOrOutputId, "absolute", position, cb)
           );
