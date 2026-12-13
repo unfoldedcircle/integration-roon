@@ -23,6 +23,7 @@ import {
   splitMediaPath
 } from "./util.js";
 import {
+  calculateStepCount,
   calculateValueToPercentage,
   calculateVolumeAbsolute,
   calculateVolumeAfterSteps,
@@ -63,6 +64,15 @@ export interface RoonDriver {
   readonly browseService: BrowseService | null;
   getDefaultZoneOutput(zoneId: string): Output | undefined;
   /**
+   * The other outputs in the zone of an entity, if its output is currently grouped with other outputs.
+   */
+  getGroupedOutputs(entityId: string): Output[];
+  /**
+   * Volume up / down and mute change all outputs of a grouped zone, like the volume keyboard shortcuts in the Roon apps.
+   * false or not set: only the output of the entity, as configured in the setup.
+   */
+  readonly groupVolume?: boolean;
+  /**
    * The Roon `zone_or_output_id` to address the zone of an entity in transport and browse requests.
    *
    * This is the output the entity is bound to: Roon resolves it to the zone currently containing the output, which
@@ -70,6 +80,11 @@ export interface RoonDriver {
    */
   getZoneOrOutputId(entityId: string): string;
   setEntityState(entityId: string, state: uc.MediaPlayerStates): void;
+  /**
+   * Number of device volume steps per volume up / down command, as configured in the setup.
+   * 0 or not set: chosen from the volume control of the output, see `calculateStepCount`.
+   */
+  readonly volumeStep?: number;
   updateEntityAttributes(entityId: string, attributes: uc.EntityAttributes): void;
 }
 
@@ -253,14 +268,15 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         case uc.MediaPlayerCommands.VolumeDown:
           return await this.volumeDown();
 
-        case uc.MediaPlayerCommands.MuteToggle: {
-          const output = this.roonDriver.getDefaultZoneOutput(this.id);
-          if (!output) {
-            return uc.StatusCodes.ServiceUnavailable;
-          }
-          const roonCmd = this.attributes?.[uc.MediaPlayerAttributes.Muted] ? "unmute" : "mute";
-          return await this.transportCall(roonCmd, (transport, cb) => transport.mute(output.output_id, roonCmd, cb));
-        }
+        case uc.MediaPlayerCommands.MuteToggle:
+          return await this.mute(this.attributes?.[uc.MediaPlayerAttributes.Muted] ? "unmute" : "mute");
+
+        case uc.MediaPlayerCommands.Mute:
+          return await this.mute("mute");
+
+        case uc.MediaPlayerCommands.Unmute:
+          return await this.mute("unmute");
+
         case uc.MediaPlayerCommands.Seek: {
           const position = parseSeekPosition(params?.media_position);
           if (position === undefined) {
@@ -761,22 +777,51 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     }
   }
 
+  /**
+   * Queue volume steps for the output of this entity and, with the group volume setting, all outputs grouped with it.
+   *
+   * Each output changes by its own step size. Only the volume of the entity's own output is shown in the volume
+   * attribute.
+   */
   private queueVolumeSteps(delta: number): uc.StatusCodes {
     const output = this.roonDriver.getDefaultZoneOutput(this.id);
     const v = this.ensureVolume(output);
-    const queue = this.getVolumeQueue(output!);
+    this.queueOutputVolumeSteps(output!, v, delta, true);
+
+    for (const grouped of this.groupedVolumeOutputs(output!)) {
+      this.queueOutputVolumeSteps(grouped, grouped.volume!, delta, false);
+    }
+    return uc.StatusCodes.Ok;
+  }
+
+  /**
+   * The other outputs of a grouped zone with a volume control, if the group volume setting is enabled.
+   */
+  private groupedVolumeOutputs(output: Output): Output[] {
+    if (!this.roonDriver.groupVolume) {
+      return [];
+    }
+    return this.roonDriver
+      .getGroupedOutputs(this.id)
+      .filter((grouped) => grouped.output_id !== output.output_id && grouped.volume);
+  }
+
+  private queueOutputVolumeSteps(output: Output, v: Volume, delta: number, ownOutput: boolean) {
+    const queue = this.getVolumeQueue(output);
 
     // Base the optimistic value on the previous expectation while earlier changes aren't confirmed by Roon yet
     // or the final value isn't taken over from Roon yet
     const base =
       queue.busy || this.volumeReconcileTimer !== undefined
-        ? (this.expectedVolume.get(output!.output_id) ?? v.value)
+        ? (this.expectedVolume.get(output.output_id) ?? v.value)
         : v.value;
-    queue.step(delta);
-    if (base !== undefined) {
-      this.updateExpectedVolume(output!, v, calculateVolumeAfterSteps(v, base, delta));
+    // one key press can be more than one device step, e.g. with a 0.1 dB volume control
+    const steps = delta * calculateStepCount(v, this.roonDriver.volumeStep);
+    queue.step(steps);
+    // only the entity's own output is shown in the volume attribute
+    if (ownOutput && base !== undefined) {
+      this.updateExpectedVolume(output, v, calculateVolumeAfterSteps(v, base, steps));
     }
-    return uc.StatusCodes.Ok;
   }
 
   private queueVolumeAbsolute(output: Output, v: Volume, value: number): uc.StatusCodes {
@@ -899,6 +944,24 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       throw new Error("ServiceUnavailable");
     }
     return v;
+  }
+
+  /**
+   * Mute or unmute the output of this entity. In a grouped zone, all outputs of the group are muted or unmuted if the
+   * group volume setting is enabled; otherwise only this output.
+   *
+   * @return Ok if all outputs were muted or unmuted, otherwise the first error.
+   */
+  private async mute(how: "mute" | "unmute"): Promise<uc.StatusCodes> {
+    const output = this.roonDriver.getDefaultZoneOutput(this.id);
+    if (!output) {
+      return uc.StatusCodes.ServiceUnavailable;
+    }
+    const outputs = [output, ...this.groupedVolumeOutputs(output)];
+    const results = await Promise.all(
+      outputs.map((o) => this.transportCall(how, (transport, cb) => transport.mute(o.output_id, how, cb)))
+    );
+    return results.find((status) => status !== uc.StatusCodes.Ok) ?? uc.StatusCodes.Ok;
   }
 
   private async roonControl(control: ControlAction): Promise<uc.StatusCodes> {

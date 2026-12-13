@@ -53,6 +53,8 @@ function createFakeTransport(result: string | false | "never" = false) {
 function createPlayer(options: {
   result?: string | false | "never";
   output?: Output;
+  groupedOutputs?: Output[];
+  groupVolume?: boolean;
   browseService?: Partial<BrowseService>;
 }) {
   const { transport, calls } = createFakeTransport(options.result ?? false);
@@ -62,6 +64,8 @@ function createPlayer(options: {
     roonTransport: transport,
     browseService: (options.browseService ?? null) as BrowseService | null,
     getDefaultZoneOutput: () => options.output,
+    getGroupedOutputs: () => options.groupedOutputs ?? [],
+    groupVolume: options.groupVolume,
     getZoneOrOutputId: (entityId: string) => entityId,
     setEntityState: () => {},
     updateEntityAttributes: (_entityId, attributes) => {
@@ -178,6 +182,141 @@ test("command: volume up uses the change_volume transport call", async (t) => {
   t.deepEqual(calls[0]?.args, ["output-1", "relative_step", 1]);
   // optimistic attribute update: 20 + 1 step
   t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 21 }]);
+});
+
+test("command: volume up uses the automatic step size of the volume control (0.1 dB steps)", async (t) => {
+  const out = output();
+  out.volume = { type: "db", min: -99.9, max: -10, step: 0.1, value: -40, is_muted: false };
+  const { player, calls, attributeUpdates } = createPlayer({ output: out });
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  // one key press is 1 dB: 10 device steps
+  t.deepEqual(calls[0]?.args, ["output-1", "relative_step", 10]);
+  t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 68 }]);
+});
+
+test("command: volume down uses the configured volume step", async (t) => {
+  const { player, calls, attributeUpdates, driver } = createPlayer({ output: output() });
+  (driver as { volumeStep?: number }).volumeStep = 3;
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeDown), uc.StatusCodes.Ok);
+  t.deepEqual(calls[0]?.args, ["output-1", "relative_step", -3]);
+  t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 17 }]);
+});
+
+test("command: group volume setting: volume up / down changes all outputs of a grouped zone by their own step size", async (t) => {
+  const dbOutput = output();
+  dbOutput.output_id = "output-2";
+  dbOutput.volume = { type: "db", min: -80, max: 0, step: 0.5, value: -30, is_muted: false };
+  const incremental = output();
+  incremental.output_id = "output-3";
+  incremental.volume = { type: "incremental" };
+  const fixed = output();
+  fixed.output_id = "output-4";
+  fixed.volume = undefined;
+  const { player, calls, attributeUpdates } = createPlayer({
+    output: output(),
+    groupedOutputs: [dbOutput, incremental, fixed],
+    groupVolume: true
+  });
+
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.deepEqual(
+    calls.map((c) => c.args),
+    [
+      ["output-1", "relative_step", 1],
+      ["output-2", "relative_step", 2],
+      ["output-3", "relative", 1]
+    ]
+  );
+  // only the entity's own output is shown
+  t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 21 }]);
+
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeDown), uc.StatusCodes.Ok);
+  t.deepEqual(
+    calls.slice(3).map((c) => c.args),
+    [
+      ["output-1", "relative_step", -1],
+      ["output-2", "relative_step", -2],
+      ["output-3", "relative", -1]
+    ]
+  );
+});
+
+test("command: without the group volume setting, volume and mute only change the entity's own output", async (t) => {
+  const other = output();
+  other.output_id = "output-2";
+  const { player, calls } = createPlayer({ output: output(), groupedOutputs: [other] });
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.Volume, { volume: 50 }), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.Mute), uc.StatusCodes.Ok);
+  t.deepEqual(
+    calls.map((c) => [c.method, c.args[0]]),
+    [
+      ["change_volume", "output-1"],
+      ["change_volume", "output-1"],
+      ["mute", "output-1"]
+    ]
+  );
+});
+
+test("command: group volume setting: mute applies to all outputs with volume control, the slider only to its own", async (t) => {
+  const other = output();
+  other.output_id = "output-2";
+  const fixed = output();
+  fixed.output_id = "output-3";
+  fixed.volume = undefined;
+  const { player, calls } = createPlayer({ output: output(), groupedOutputs: [other, fixed], groupVolume: true });
+  t.is(await player.command(uc.MediaPlayerCommands.Mute), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.Unmute), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.Volume, { volume: 50 }), uc.StatusCodes.Ok);
+  t.deepEqual(
+    calls.map((c) => c.args),
+    [
+      ["output-1", "mute"],
+      ["output-2", "mute"],
+      ["output-1", "unmute"],
+      ["output-2", "unmute"],
+      ["output-1", "absolute", 50]
+    ]
+  );
+});
+
+test("command: group volume setting: a failed mute of a grouped output is reported", async (t) => {
+  const other = output();
+  other.output_id = "output-2";
+  const { player, driver } = createPlayer({ output: output(), groupedOutputs: [other], groupVolume: true });
+  const muted: string[] = [];
+  (driver.roonTransport as unknown as { mute: unknown }).mute = (
+    outputId: string,
+    _how: string,
+    reply: ResultCallback
+  ) => {
+    muted.push(outputId);
+    reply(outputId === "output-2" ? "InvalidRequest" : false);
+  };
+  t.not(await player.command(uc.MediaPlayerCommands.Mute), uc.StatusCodes.Ok);
+  t.deepEqual(muted, ["output-1", "output-2"]);
+});
+
+test("command: mute and unmute are sent as discrete commands, mute_toggle uses the muted attribute", async (t) => {
+  const { player, calls } = createPlayer({ output: output() });
+  t.is(await player.command(uc.MediaPlayerCommands.Mute), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.Unmute), uc.StatusCodes.Ok);
+  // discrete commands don't depend on the current state
+  t.is(await player.command(uc.MediaPlayerCommands.Mute), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.MuteToggle), uc.StatusCodes.Ok);
+  t.deepEqual(
+    calls.map((c) => [c.method, ...c.args]),
+    [
+      ["mute", "output-1", "mute"],
+      ["mute", "output-1", "unmute"],
+      ["mute", "output-1", "mute"],
+      ["mute", "output-1", "mute"]
+    ]
+  );
+
+  const noOutput = createPlayer({});
+  t.is(await noOutput.player.command(uc.MediaPlayerCommands.Mute), uc.StatusCodes.ServiceUnavailable);
+  t.is(await noOutput.player.command(uc.MediaPlayerCommands.Unmute), uc.StatusCodes.ServiceUnavailable);
 });
 
 test("command: volume sets an absolute value and updates the attribute", async (t) => {

@@ -2,7 +2,9 @@
   "driver_id": "uc_roon_driver",
   "version": "0.7.0",
   "min_core_api": "0.20.0",
-  "name": { "en": "Roon" },
+  "name": {
+    "en": "Roon"
+  },
   "icon": "uc:music",
   "description": {
     "en": "Control Roon with Remote Two/3.",
@@ -76,6 +78,45 @@
               "pl": "- Integracja włączy rozszerzenie dla Roon w Twojej sieci.\n- Rozszerzenie musi zostać autoryzowane w aplikacji Roon w sekcji _Ustawienia, Rozszerzenia_.\n- Wszystkie strefy Roon dostępne podczas konfiguracji są zapisywane w integracji.\n- Aby dodać lub usunąć strefę, konfigurację należy uruchomić ponownie.\n- Dla każdej strefy tworzona jest encja odtwarzacza multimediów do sterowania odtwarzaniem i wyświetlania okładek.",
               "hu": "- Az integráció bekapcsol egy bővítményt a Roon számára a hálózatodon.\n- A bővítményt engedélyezni kell a Roon alkalmazásban a _Beállítások, Bővítmények_ menüpont alatt.\n- A beállítás időpontjában elérhető összes Roon zóna mentésre kerül az integrációban.\n- Zóna hozzáadásához vagy eltávolításához a beállítást újra le kell futtatni.\n- Minden zónához létrejön egy médialejátszó entitás a lejátszás vezérléséhez és a borítóképek megjelenítéséhez."
             }
+          }
+        }
+      },
+      {
+        "id": "volume_step",
+        "label": {
+          "en": "Volume step per key press (0 = automatic)",
+          "de": "Lautstärkeschritt pro Tastendruck (0 = automatisch)"
+        },
+        "field": {
+          "number": {
+            "value": 0,
+            "min": 0,
+            "max": 20,
+            "steps": 1,
+            "decimals": 0
+          }
+        }
+      },
+      {
+        "id": "group_volume",
+        "label": {
+          "en": "Volume up / down and mute change all outputs of a grouped zone",
+          "de": "Lauter / Leiser und Stummschaltung ändern alle Ausgänge einer gruppierten Zone",
+          "fr": "Volume +/- et sourdine agissent sur toutes les sorties d'une zone groupée",
+          "it": "Volume +/- e muto agiscono su tutte le uscite di una zona raggruppata",
+          "es": "Volumen +/- y silencio actúan sobre todas las salidas de una zona agrupada",
+          "pt": "Volume +/- e silêncio atuam em todas as saídas de uma zona agrupada",
+          "nl": "Volume +/- en dempen gelden voor alle uitgangen van een gegroepeerde zone",
+          "da": "Lydstyrke +/- og lydløs gælder for alle udgange i en grupperet zone",
+          "no": "Volum +/- og demping gjelder alle utganger i en gruppert sone",
+          "sv": "Volym +/- och ljud av gäller alla utgångar i en grupperad zon",
+          "fi": "Äänenvoimakkuus +/- ja mykistys koskevat kaikkia ryhmitetyn alueen lähtöjä",
+          "pl": "Głośność +/- i wyciszenie dotyczą wszystkich wyjść zgrupowanej strefy",
+          "hu": "A hangerő +/- és a némítás egy csoportosított zóna összes kimenetére vonatkozik"
+        },
+        "field": {
+          "checkbox": {
+            "value": false
           }
         }
       }
