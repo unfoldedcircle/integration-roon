@@ -42,6 +42,16 @@ class Config {
     return this.saveToFile();
   }
 
+  /**
+   * Remove a stored zone.
+   *
+   * @return true if the configuration was persisted, false if writing the file failed.
+   */
+  public removeZone(zoneId: string): boolean {
+    delete this.zones[zoneId];
+    return this.saveToFile();
+  }
+
   public clear(): boolean {
     this.zones = {};
     return this.saveToFile();

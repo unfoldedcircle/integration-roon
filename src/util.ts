@@ -30,17 +30,17 @@ export const convertImageToBase64 = (file: fs.PathOrFileDescriptor) => {
 };
 
 /**
+ * Media classes a search can be limited to. Sent once at entity creation in the `search_media_classes` attribute.
+ */
+export const SEARCH_MEDIA_CLASSES: uc.MediaClass[] = Object.keys(SEARCH_CATEGORIES);
+
+/**
  * Media play actions supported by the Roon media-player entity.
  *
  * This is a constant attribute: it is set once at entity creation and not part of the zone attribute updates.
  */
 // Note: play actions might not work for all media items. This requires further investigation.
 // Maybe we can also add "Play From Here" and "Start Radio"
-/**
- * Media classes a search can be limited to. Sent once at entity creation in the `search_media_classes` attribute.
- */
-export const SEARCH_MEDIA_CLASSES: uc.MediaClass[] = Object.keys(SEARCH_CATEGORIES);
-
 export const PLAY_MEDIA_ACTIONS = [
   uc.KnownMediaPlayAction.PlayNow,
   uc.KnownMediaPlayAction.PlayNext,
@@ -55,16 +55,6 @@ export const PLAY_MEDIA_ACTIONS = [
 export type ImageUrlResolver = (imageKey: string) => string | undefined | null;
 
 /**
- * Build the complete media-player attribute set for a Roon zone.
- *
- * All zone-dependent attributes are always included, so the result can be compared with the entity's current
- * attributes. `media_image_url` is an empty string if there is no `now_playing` item, no image key or no image URL.
- * The constant `play_media_action` attribute is not included, see {@link PLAY_MEDIA_ACTIONS}.
- *
- * @param zone the Roon zone.
- * @param imageUrl optional resolver for the now-playing image key.
- */
-/**
  * Check if a zone is playing a live stream, e.g. a live radio station.
  *
  * Roon doesn't mark live streams. They are recognized by the missing media length: a stream has no end, no seekable
@@ -78,6 +68,17 @@ export function isLiveStream(zone: Zone | null | undefined): boolean {
   return !!nowPlaying && !nowPlaying.length;
 }
 
+/**
+ * Build the complete media-player attribute set for a Roon zone.
+ *
+ * All zone-dependent attributes are always included, so the result can be compared with the entity's current
+ * attributes. `media_image_url` is an empty string if there is no `now_playing` item, no image key or no image URL.
+ * The constant `play_media_action` attribute is not included, see {@link PLAY_MEDIA_ACTIONS}.
+ *
+ * @param zone the Roon zone.
+ * @param imageUrl optional resolver for the now-playing image key.
+ * @param outputId the output of the entity: volume, mute and power state are taken from this output of the zone.
+ */
 export const mediaPlayerAttributesFromZone = (zone: Zone, imageUrl?: ImageUrlResolver, outputId?: string) => {
   const attr: uc.EntityAttributes = {};
 
@@ -271,7 +272,16 @@ function getRepeatMode(zone: Zone): uc.RepeatMode {
   }
 }
 
-export function newEntityFromZone(zone: Zone, driver: RoonDriver, emptyAttributes: boolean = false) {
+/**
+ * Create the media-player entity of a configuration record.
+ *
+ * @param zone The configuration record: the entity ID, name and the output the entity is bound to, see
+ *             `zone-selection.ts`.
+ * @param driver The driver.
+ * @param liveZone The current Roon zone containing the output, if known. Without it, the entity starts as unavailable
+ *                 until the Roon zone subscription reports the zone.
+ */
+export function newEntityFromZone(zone: Zone, driver: RoonDriver, liveZone?: Zone) {
   const features = [
     uc.MediaPlayerFeatures.MuteToggle,
     uc.MediaPlayerFeatures.Mute,
@@ -308,10 +318,10 @@ export function newEntityFromZone(zone: Zone, driver: RoonDriver, emptyAttribute
     features.push(uc.MediaPlayerFeatures.VolumeUpDown);
   }
 
-  // Entities without zone data start as unavailable until the Roon zone subscription reports the zone.
-  const attributes: uc.EntityAttributes = emptyAttributes
-    ? { [uc.MediaPlayerAttributes.State]: uc.MediaPlayerStates.Unavailable }
-    : mediaPlayerAttributesFromZone(zone, (imageKey) => driver.browseService?.buildImageUrl(imageKey));
+  const outputId = zone.outputs?.[0]?.output_id;
+  const attributes: uc.EntityAttributes = liveZone
+    ? mediaPlayerAttributesFromZone(liveZone, (imageKey) => driver.browseService?.buildImageUrl(imageKey), outputId)
+    : { [uc.MediaPlayerAttributes.State]: uc.MediaPlayerStates.Unavailable };
   attributes[uc.MediaPlayerAttributes.PlayMediaAction] = [...PLAY_MEDIA_ACTIONS];
   attributes[uc.MediaPlayerAttributes.SearchMediaClasses] = [...SEARCH_MEDIA_CLASSES];
   const options = {
@@ -329,8 +339,8 @@ export function newEntityFromZone(zone: Zone, driver: RoonDriver, emptyAttribute
     driver
   );
 
-  if (!emptyAttributes) {
-    entity.updateStandbySupport(getStandbySupport(zone));
+  if (liveZone) {
+    entity.updateStandbySupport(getStandbySupport(liveZone, outputId));
   }
 
   return entity;

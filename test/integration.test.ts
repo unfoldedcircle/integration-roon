@@ -829,34 +829,199 @@ test.serial("invalid requests are answered with an error and don't stop the driv
   t.is(await remote.command(LIVING, "play_pause"), 200);
 });
 
-test.serial("setup stores the zones of the Roon Core and creates the entities", async (t) => {
+test.serial("setup offers the outputs of the Roon Core and creates an entity for each selected one", async (t) => {
   const { core, driver, remote } = await start(t, { configured: [], ready: false });
-  t.deepEqual(await remote.availableEntities(), []);
+  // nothing configured yet. The outputs may already be offered as available entities once the Core is paired.
+  t.deepEqual(driver.readConfig(), {});
 
-  const since = remote.events.length;
-  t.is((await remote.request("setup_driver", { setup_data: {}, reconfigure: false })).code, 200);
-  const confirmation = await remote.waitForEvent(
-    (e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION",
-    { since }
+  const setup = await runSetup(remote);
+  t.is(setup.result.state, "OK");
+  t.is(setup.title?.en, "Select Roon zones");
+  // all outputs are preselected, sorted by name
+  t.deepEqual(
+    setup.zones.map((z) => [z.label.en, z.selected]),
+    [
+      ["Kitchen", true],
+      ["Living Room", true]
+    ]
   );
-  t.truthy(confirmation.msg_data.require_user_action.confirmation);
 
-  t.is((await remote.request("set_driver_user_data", { confirm: true })).code, 200);
-  const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
-    since
-  });
-  t.is(result.msg_data.state, "OK");
-
-  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
+  // a new entity has the ID of its output
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN_OUT, LIVING_OUT].sort());
   const entities = await remote.availableEntities();
-  t.deepEqual(entities.map((e) => e.entity_id).sort(), [KITCHEN, LIVING].sort());
+  t.deepEqual(entities.map((e) => e.entity_id).sort(), [KITCHEN_OUT, LIVING_OUT].sort());
+  t.deepEqual(entities.find((e) => e.entity_id === LIVING_OUT)?.name, { en: "Living Room" });
 
   // the Remote subscribes to the new entities
-  const sinceSubscribe = remote.events.length;
-  await remote.request("subscribe_events", { entity_ids: [LIVING, KITCHEN] });
-  await remote.waitForState(LIVING, "PLAYING", { since: sinceSubscribe });
+  const since = remote.events.length;
+  await remote.request("subscribe_events", { entity_ids: [LIVING_OUT, KITCHEN_OUT] });
+  await remote.waitForState(LIVING_OUT, "PLAYING", { since });
   t.is(core.requestsOf("get_zones").length, 1);
+  t.is(await remote.command(LIVING_OUT, "play_pause"), 200);
+  await remote.waitForState(LIVING_OUT, "PAUSED", { since });
 });
+
+test.serial("setup with a deselected zone: no entity, not offered again, selectable in the next setup", async (t) => {
+  const { core, driver, remote } = await start(t, { configured: [], ready: false });
+
+  let setup = await runSetup(remote, { select: (zone) => zone.label.en !== "Kitchen" });
+  t.is(setup.result.state, "OK");
+  t.deepEqual(Object.keys(driver.readConfig()), [LIVING_OUT]);
+  t.deepEqual(
+    (await remote.availableEntities()).map((e) => e.entity_id),
+    [LIVING_OUT]
+  );
+
+  // the deselected output is not offered as a new entity when Roon reports it again
+  const since = remote.events.length;
+  const kitchen = structuredClone(core.zone(KITCHEN)!);
+  core.removeZone(KITCHEN);
+  core.addZone(kitchen);
+  core.changeZone(LIVING, (zone) => (zone.state = "paused"));
+  await delay(100);
+  t.false(remote.events.slice(since).some((e) => e.msg === "entity_available"));
+
+  // the next setup offers it, not preselected
+  setup = await runSetup(remote, { reconfigure: true, select: () => true });
+  t.deepEqual(
+    setup.zones.map((z) => [z.label.en, z.selected]),
+    [
+      ["Kitchen", false],
+      ["Living Room", true]
+    ]
+  );
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN_OUT, LIVING_OUT].sort());
+  t.is((await remote.availableEntities()).length, 2);
+});
+
+test.serial("reconfigure keeps the entity IDs of an existing configuration and zones which are offline", async (t) => {
+  // an existing configuration: the entity IDs are zone IDs. The kitchen is switched off.
+  const zones = defaultZones();
+  const { driver, remote } = await start(t, { zones: [zones[0]!], configured: zones });
+  await remote.waitForState(LIVING, "PLAYING");
+
+  const setup = await runSetup(remote, { reconfigure: true });
+  t.is(setup.result.state, "OK");
+  t.deepEqual(
+    setup.zones.map((z) => [z.label.en, z.selected]),
+    [
+      ["Kitchen (offline)", true],
+      ["Living Room", true]
+    ]
+  );
+  t.truthy(setup.zones[0]!.label.de);
+
+  const config = driver.readConfig();
+  t.deepEqual(Object.keys(config).sort(), [KITCHEN, LIVING].sort());
+  t.is(config[LIVING]!.outputs[0]!.output_id, LIVING_OUT);
+  t.is(config[KITCHEN]!.outputs[0]!.output_id, KITCHEN_OUT);
+  t.deepEqual((await remote.availableEntities()).map((e) => e.entity_id).sort(), [KITCHEN, LIVING].sort());
+  t.is(await remote.command(LIVING, "play_pause"), 200);
+});
+
+test.serial("a deselected zone of an existing configuration gets its entity ID back when selected again", async (t) => {
+  const { driver, remote } = await start(t);
+
+  await runSetup(remote, { reconfigure: true, select: (zone) => zone.label.en !== "Kitchen" });
+  t.deepEqual(Object.keys(driver.readConfig()), [LIVING]);
+
+  await runSetup(remote, { reconfigure: true, select: () => true });
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
+});
+
+test.serial("a new Roon output is offered as an available entity and stored once the Remote uses it", async (t) => {
+  const { core, driver, remote } = await start(t);
+  const BEDROOM_OUT = "1701bedroom";
+
+  // an endpoint is switched on
+  let since = remote.events.length;
+  core.addZone(createZone("bedroom", "Bedroom"));
+  const available = await remote.waitForEvent((e) => e.msg === "entity_available", { since });
+  t.is(available.msg_data.entity_id, BEDROOM_OUT);
+  t.is(available.msg_data.entity_type, "media_player");
+  t.deepEqual(available.msg_data.name, { en: "Bedroom" });
+  t.true(available.msg_data.features.includes("volume"));
+  t.deepEqual((await remote.availableEntities()).map((e) => e.entity_id).sort(), [BEDROOM_OUT, KITCHEN, LIVING].sort());
+  // not stored yet, and the existing entities are not touched
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
+
+  // the user adds the entity on the Remote
+  since = remote.events.length;
+  await remote.request("subscribe_events", { entity_ids: [BEDROOM_OUT] });
+  await remote.waitForState(BEDROOM_OUT, "STANDBY", { since });
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [BEDROOM_OUT, KITCHEN, LIVING].sort());
+  t.is(await remote.command(BEDROOM_OUT, "volume", { volume: 10 }), 200);
+  await waitFor(() => core.output(BEDROOM_OUT)?.volume?.value === 10);
+
+  // it stays when the endpoint is switched off
+  since = remote.events.length;
+  core.removeZone("1601bedroom");
+  await remote.waitForState(BEDROOM_OUT, "UNAVAILABLE", { since });
+  t.false(remote.events.slice(since).some((e) => e.msg === "entity_removed"));
+  t.is((await remote.availableEntities()).length, 3);
+});
+
+test.serial("a new Roon output which disappears before it is used is withdrawn", async (t) => {
+  const { core, driver, remote } = await start(t);
+
+  // e.g. a phone running the Roon app
+  let since = remote.events.length;
+  core.addZone(createZone("phone", "Phone"));
+  await remote.waitForEvent((e) => e.msg === "entity_available" && e.msg_data.entity_id === "1701phone", { since });
+
+  // losing the Roon Core doesn't withdraw it
+  since = remote.events.length;
+  core.dropConnections();
+  await remote.waitForState(LIVING, "UNAVAILABLE", { since });
+  await remote.waitForState(LIVING, "PLAYING", { since });
+  t.false(remote.events.slice(since).some((e) => e.msg === "entity_removed" || e.msg === "entity_available"));
+
+  since = remote.events.length;
+  core.removeZone("1601phone");
+  const removed = await remote.waitForEvent((e) => e.msg === "entity_removed", { since });
+  t.is(removed.msg_data.entity_id, "1701phone");
+  t.is((await remote.availableEntities()).length, 2);
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
+});
+
+test.serial("outputs which were missing at setup are offered when the driver connects to Roon", async (t) => {
+  // only the living room was found by an earlier setup
+  const zones = defaultZones();
+  const { remote } = await start(t, { zones, configured: [zones[0]!] });
+
+  const available = await remote.waitForEvent((e) => e.msg === "entity_available");
+  t.is(available.msg_data.entity_id, KITCHEN_OUT);
+  t.deepEqual((await remote.availableEntities()).map((e) => e.entity_id).sort(), [KITCHEN_OUT, LIVING].sort());
+});
+
+test.serial(
+  "a zone which was a group at setup: the entity follows its first output, the others are offered",
+  async (t) => {
+    // configuration of an older version: one entity for a grouped zone
+    const zones = defaultZones();
+    const group = createZone("group", "Living Room + 1", { outputs: [zones[0]!.outputs[0]!, zones[1]!.outputs[0]!] });
+    const { core, driver, remote } = await start(t, { zones, configured: [group], ready: false });
+    const GROUP = group.zone_id;
+
+    const state = await remote.waitForState(GROUP, "PLAYING");
+    t.is(state.media_title, "Heart of Gold");
+    t.is(state.volume, 40);
+    const available = await remote.waitForEvent((e) => e.msg === "entity_available");
+    t.is(available.msg_data.entity_id, KITCHEN_OUT);
+
+    // setup keeps the entity and its ID
+    const setup = await runSetup(remote, { reconfigure: true });
+    t.deepEqual(
+      setup.zones.map((z) => z.label.en),
+      ["Kitchen", "Living Room"]
+    );
+    const config = driver.readConfig();
+    t.deepEqual(Object.keys(config).sort(), [KITCHEN_OUT, GROUP].sort());
+    t.is(config[GROUP]!.outputs[0]!.output_id, LIVING_OUT);
+    t.is(await remote.command(GROUP, "play_pause"), 200);
+    t.deepEqual(core.requestsOf("control").at(-1)?.body, { zone_or_output_id: LIVING_OUT, control: "playpause" });
+  }
+);
 
 test.serial("setup is aborted if the user doesn't confirm", async (t) => {
   const { driver, remote } = await start(t, { configured: [], ready: false });
@@ -872,6 +1037,30 @@ test.serial("setup is aborted if the user doesn't confirm", async (t) => {
   });
   t.is(result.msg_data.state, "ERROR");
   t.deepEqual(driver.readConfig(), {});
+});
+
+test.serial("an existing configuration is kept if setup is aborted at the zone selection", async (t) => {
+  const { driver, remote } = await start(t);
+
+  const since = remote.events.length;
+  await remote.request("setup_driver", { setup_data: {}, reconfigure: true });
+  await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION", {
+    since
+  });
+  const sinceConfirm = remote.events.length;
+  await remote.request("set_driver_user_data", { confirm: true });
+  await remote.waitForEvent((e) => e.msg === "driver_setup_change" && !!e.msg_data.require_user_action?.input, {
+    since: sinceConfirm
+  });
+  remote.sendEvent("abort_driver_setup", { error: "CANCELED" });
+  await delay(50);
+
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
+  t.is((await remote.availableEntities()).length, 2);
+  // a selection which arrives after the abort has no effect on the next setup
+  const setup = await runSetup(remote, { reconfigure: true });
+  t.is(setup.result.state, "OK");
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
 });
 
 test.serial("setup tells the user to enable the extension and continues once it is enabled", async (t) => {
@@ -902,11 +1091,14 @@ test.serial("setup tells the user to enable the extension and continues once it 
   since = remote.events.length;
   core.authorize();
   await remote.request("set_driver_user_data", { confirm: true });
+  const selection = (await userAction(since)).msg_data.require_user_action.input;
+  t.is(selection.settings.length, 3);
+  await remote.request("set_driver_user_data", { input_values: {} });
   const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
     since
   });
   t.is(result.msg_data.state, "OK");
-  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN_OUT, LIVING_OUT].sort());
 });
 
 test.serial("setup fails with an authorization error if the extension is never enabled", async (t) => {
@@ -958,21 +1150,77 @@ test.serial("a failed setup keeps the existing configuration", async (t) => {
   const { core, driver, remote } = await start(t);
   core.onRequest("transport", "get_zones", () => "NetworkError");
 
-  const since = remote.events.length;
-  await remote.request("setup_driver", { setup_data: {}, reconfigure: true });
-  await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION", {
-    since
-  });
-  await remote.request("set_driver_user_data", { confirm: true });
-  const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
-    since
-  });
-  t.is(result.msg_data.state, "ERROR");
+  const setup = await runSetup(remote, { reconfigure: true });
+  t.is(setup.result.state, "ERROR");
+  t.deepEqual(setup.zones, []);
 
   t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
   t.is((await remote.availableEntities()).length, 2);
   t.is(await remote.command(LIVING, "play_pause"), 200);
 });
+
+test.serial("setup without any Roon zone completes: zones are offered when they appear", async (t) => {
+  const { core, driver, remote } = await start(t, { zones: [], configured: [], ready: false });
+
+  const setup = await runSetup(remote);
+  t.is(setup.result.state, "OK");
+  t.deepEqual(setup.zones, []);
+  t.deepEqual(driver.readConfig(), {});
+
+  const since = remote.events.length;
+  core.addZone(createZone("bedroom", "Bedroom"));
+  await remote.waitForEvent((e) => e.msg === "entity_available" && e.msg_data.entity_id === "1701bedroom", { since });
+});
+
+interface SetupZone {
+  id: string;
+  label: Record<string, string>;
+  selected: boolean;
+}
+
+/**
+ * Run the driver setup as the Remote does: confirm the first screen and submit the zone selection.
+ *
+ * @param options `select`: returns true for the zones to select. Default: the preselection is submitted as is.
+ * @return The final setup event data, and the zones offered in the selection screen (empty if it wasn't shown).
+ */
+async function runSetup(
+  remote: RemoteClient,
+  options: { reconfigure?: boolean; select?: (zone: SetupZone) => boolean } = {}
+): Promise<{ result: Record<string, unknown>; title?: Record<string, string>; zones: SetupZone[] }> {
+  const isSetupEvent = (e: { msg: string }) => e.msg === "driver_setup_change";
+  let since = remote.events.length;
+  await remote.request("setup_driver", { setup_data: {}, reconfigure: options.reconfigure ?? false });
+  await remote.waitForEvent((e) => isSetupEvent(e) && !!e.msg_data.require_user_action?.confirmation, { since });
+
+  since = remote.events.length;
+  await remote.request("set_driver_user_data", { confirm: true });
+  const next = await remote.waitForEvent(
+    (e) => isSetupEvent(e) && (e.msg_data.event_type === "STOP" || !!e.msg_data.require_user_action),
+    { since }
+  );
+  if (next.msg_data.event_type === "STOP") {
+    return { result: next.msg_data, zones: [] };
+  }
+
+  const input = next.msg_data.require_user_action.input;
+  const zones: SetupZone[] = input.settings
+    .filter((setting: { field: Record<string, unknown> }) => "checkbox" in setting.field)
+    .map((setting: { id: string; label: Record<string, string>; field: { checkbox: { value: boolean } } }) => ({
+      id: setting.id,
+      label: setting.label,
+      selected: setting.field.checkbox.value
+    }));
+  // the Remote sends all values as strings
+  const inputValues: Record<string, string> = {};
+  for (const zone of zones) {
+    inputValues[zone.id] = String(options.select ? options.select(zone) : zone.selected);
+  }
+  since = remote.events.length;
+  await remote.request("set_driver_user_data", { input_values: inputValues });
+  const result = await remote.waitForEvent((e) => isSetupEvent(e) && e.msg_data.event_type === "STOP", { since });
+  return { result: result.msg_data, title: input.title, zones };
+}
 
 /** Entity attributes without the media position timestamp. */
 function withoutTimestamp(attributes: Record<string, unknown>): Record<string, unknown> {

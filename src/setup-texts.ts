@@ -106,3 +106,69 @@ export const CORE_NOT_FOUND_MESSAGE: LanguageText = {
   pl: "W sieci nie znaleziono Roon Core.\n\nUpewnij się, że Roon Server jest uruchomiony i podłączony do tej samej sieci co Remote.\n\nNastępnie kliknij Dalej, aby spróbować ponownie.",
   hu: "A hálózaton nem található Roon Core.\n\nEllenőrizd, hogy a Roon Server fut-e, és ugyanahhoz a hálózathoz csatlakozik-e, mint a Remote.\n\nEzután kattints a Tovább gombra az újrapróbálkozáshoz."
 };
+
+/** Zone selection screen. */
+export const SELECT_ZONES_TITLE: LanguageText = {
+  en: "Select Roon zones",
+  de: "Roon-Zonen auswählen",
+  fr: "Sélectionner les zones Roon",
+  it: "Seleziona le zone Roon",
+  es: "Seleccionar zonas de Roon",
+  pt: "Selecionar zonas Roon",
+  nl: "Roon-zones selecteren",
+  da: "Vælg Roon-zoner",
+  no: "Velg Roon-soner",
+  sv: "Välj Roon-zoner",
+  fi: "Valitse Roon-alueet",
+  pl: "Wybierz strefy Roon",
+  hu: "Roon zónák kiválasztása"
+};
+
+export const SELECT_ZONES_LABEL: LanguageText = {
+  en: "Zones",
+  de: "Zonen",
+  fr: "Zones",
+  it: "Zone",
+  es: "Zonas",
+  pt: "Zonas",
+  nl: "Zones",
+  da: "Zoner",
+  no: "Soner",
+  sv: "Zoner",
+  fi: "Alueet",
+  pl: "Strefy",
+  hu: "Zónák"
+};
+
+export const SELECT_ZONES_MESSAGE: LanguageText = {
+  en: "Select the Roon zones to use with the Remote. A zone which is not selected gets no entity and is not offered again until you select it here.",
+  de: "Wähle die Roon-Zonen aus, die du mit der Remote verwenden möchtest. Eine nicht ausgewählte Zone erhält keine Entität und wird nicht mehr angeboten, bis du sie hier auswählst.",
+  fr: "Sélectionnez les zones Roon à utiliser avec la Remote. Une zone non sélectionnée ne reçoit pas d'entité et n'est plus proposée tant que vous ne la sélectionnez pas ici.",
+  it: "Seleziona le zone Roon da usare con il Remote. Una zona non selezionata non riceve un'entità e non viene più proposta finché non la selezioni qui.",
+  es: "Selecciona las zonas de Roon que quieres usar con el Remote. Una zona no seleccionada no recibe ninguna entidad y no se vuelve a ofrecer hasta que la selecciones aquí.",
+  pt: "Seleciona as zonas Roon a utilizar com o Remote. Uma zona não selecionada não recebe uma entidade e não volta a ser proposta até a selecionares aqui.",
+  nl: "Selecteer de Roon-zones die je met de Remote wilt gebruiken. Een niet-geselecteerde zone krijgt geen entiteit en wordt niet meer aangeboden totdat je deze hier selecteert.",
+  da: "Vælg de Roon-zoner, du vil bruge med Remote. En zone, der ikke er valgt, får ingen entitet og tilbydes ikke igen, før du vælger den her.",
+  no: "Velg Roon-sonene du vil bruke med Remote. En sone som ikke er valgt, får ingen entitet og tilbys ikke igjen før du velger den her.",
+  sv: "Välj de Roon-zoner du vill använda med Remote. En zon som inte är vald får ingen entitet och erbjuds inte igen förrän du väljer den här.",
+  fi: "Valitse Roon-alueet, joita haluat käyttää Remoten kanssa. Valitsematon alue ei saa entiteettiä, eikä sitä tarjota uudelleen ennen kuin valitset sen täällä.",
+  pl: "Wybierz strefy Roon, których chcesz używać z Remote. Strefa, która nie jest wybrana, nie otrzymuje encji i nie jest ponownie oferowana, dopóki nie wybierzesz jej tutaj.",
+  hu: "Válaszd ki a Remote-tal használni kívánt Roon zónákat. A ki nem választott zóna nem kap entitást, és nem jelenik meg újra, amíg itt ki nem választod."
+};
+
+/** Suffix of the name of a configured zone which is currently not available in Roon. */
+export const ZONE_OFFLINE_SUFFIX: LanguageText = {
+  en: "(offline)",
+  de: "(offline)",
+  fr: "(hors ligne)",
+  it: "(offline)",
+  es: "(sin conexión)",
+  pt: "(offline)",
+  nl: "(offline)",
+  da: "(offline)",
+  no: "(frakoblet)",
+  sv: "(offline)",
+  fi: "(offline)",
+  pl: "(offline)",
+  hu: "(offline)"
+};
