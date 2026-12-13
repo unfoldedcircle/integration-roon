@@ -23,6 +23,7 @@ _Changes in the next release_
 - New setup option "Volume step per key press": number of device volume steps per volume up / down command. The default 0 selects the step automatically.
 - Live radio stations are reported with media type `radio`, music with `music` ([#45](https://github.com/unfoldedcircle/integration-roon/issues/45)). A live stream no longer reports a media position: Roon only provides the time since playback started, which was shown without a duration. Seeking in a live stream returns a bad request error instead of a server error.
 - Faster playback and browsing of path-based media IDs in large libraries: lists are searched in pages of 1000 items and the position of a path element is remembered for the next time.
+- The media position is sent with its timestamp (`media_position_updated_at`) when playback starts or stops, another item is played or the position jumps, and every 10 seconds during playback, instead of every second. The Remote counts the position itself in between.
 
 ### Fixed
 

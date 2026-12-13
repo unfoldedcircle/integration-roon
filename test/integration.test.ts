@@ -124,7 +124,8 @@ test.serial("zone changes are sent as entity changes with the changed attributes
   let since = remote.events.length;
   core.changeZone(LIVING, (zone) => (zone.state = "paused"));
   await remote.waitForState(LIVING, "PAUSED", { since });
-  t.deepEqual(remote.entityChanges(LIVING, since), [{ state: "PAUSED" }]);
+  // the position is sent whenever playback starts or stops
+  t.deepEqual(remote.entityChanges(LIVING, since).map(withoutTimestamp), [{ state: "PAUSED", media_position: 12 }]);
 
   since = remote.events.length;
   core.changeZone(LIVING, (zone) => {
@@ -132,7 +133,7 @@ test.serial("zone changes are sent as entity changes with the changed attributes
     zone.state = "playing";
   });
   await remote.waitForState(LIVING, "PLAYING", { since });
-  t.deepEqual(remote.entityChanges(LIVING, since), [
+  t.deepEqual(remote.entityChanges(LIVING, since).map(withoutTimestamp), [
     { state: "PLAYING", media_title: "Harvest", media_duration: 191, media_position: 0 }
   ]);
 
@@ -162,12 +163,58 @@ test.serial("a live radio station is reported as radio without a media position"
   // Roon counts the time since the stream was started
   const since = remote.events.length;
   core.seek(KITCHEN, 5);
-  core.seek(LIVING, 13);
-  await remote.waitForAttributes(LIVING, (a) => a.media_position === 13, { since });
+  core.seek(KITCHEN, 500);
+  core.seek(LIVING, 100);
+  await remote.waitForAttributes(LIVING, (a) => a.media_position === 100, { since });
   t.deepEqual(remote.entityChanges(KITCHEN, since), []);
 
   t.is(await remote.command(KITCHEN, "seek", { media_position: 30 }), 400);
   t.is(core.requestsOf("seek").length, 0);
+});
+
+test.serial("the media position is sent with a timestamp when it can't be derived, not every second", async (t) => {
+  const { core, remote } = await start(t);
+
+  // subscribing sends the position with the time it was valid
+  const initial = await remote.waitForState(LIVING, "PLAYING");
+  t.is(initial.media_position, 12);
+  const updatedAt = Date.parse(initial.media_position_updated_at as string);
+  t.true(Math.abs(Date.now() - updatedAt) < 2000, `timestamp ${initial.media_position_updated_at}`);
+  t.regex(initial.media_position_updated_at as string, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+
+  // Roon's update one second later is as expected: the Remote counts by itself
+  let since = remote.events.length;
+  await delay(1000);
+  core.seek(LIVING, 13);
+  // other changes don't send the position either
+  core.changeZone(LIVING, (zone) => (zone.outputs[0]!.volume!.value = 41));
+  await remote.waitForAttributes(LIVING, (a) => a.volume === 41, { since });
+  t.deepEqual(remote.entityChanges(LIVING, since), [{ volume: 41 }]);
+
+  // a seek
+  since = remote.events.length;
+  t.is(await remote.command(LIVING, "seek", { media_position: 100 }), 200);
+  const seeked = await remote.waitForAttributes(LIVING, (a) => a.media_position === 100, { since });
+  t.deepEqual(Object.keys(seeked).sort(), ["media_position", "media_position_updated_at"]);
+
+  // pause and resume
+  since = remote.events.length;
+  core.changeZone(LIVING, (zone) => (zone.state = "paused"));
+  const pausedAttr = await remote.waitForState(LIVING, "PAUSED", { since });
+  t.is(pausedAttr.media_position, 100);
+  t.truthy(pausedAttr.media_position_updated_at);
+  since = remote.events.length;
+  core.changeZone(LIVING, (zone) => (zone.state = "playing"));
+  t.is((await remote.waitForState(LIVING, "PLAYING", { since })).media_position, 100);
+
+  // the next track
+  since = remote.events.length;
+  core.changeZone(LIVING, (zone) => {
+    zone.now_playing = nowPlayingTrack("Harvest", "Neil Young", "Harvest", 191) as Zone["now_playing"];
+  });
+  const next = await remote.waitForAttributes(LIVING, (a) => a.media_title === "Harvest", { since });
+  t.is(next.media_position, 0);
+  t.truthy(next.media_position_updated_at);
 });
 
 test.serial("transport commands are sent to Roon and the result comes back as an entity change", async (t) => {
@@ -781,6 +828,13 @@ test.serial("a failed setup keeps the existing configuration", async (t) => {
   t.is((await remote.availableEntities()).length, 2);
   t.is(await remote.command(LIVING, "play_pause"), 200);
 });
+
+/** Entity attributes without the media position timestamp. */
+function withoutTimestamp(attributes: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...attributes };
+  delete copy.media_position_updated_at;
+  return copy;
+}
 
 /** Wait until a condition is true. */
 async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
