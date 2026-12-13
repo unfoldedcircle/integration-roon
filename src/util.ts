@@ -10,7 +10,7 @@ import log from "./loggers.js";
 import * as uc from "@unfoldedcircle/integration-api";
 import { StatusCodes } from "@unfoldedcircle/integration-api";
 import type { Zone } from "node-roon-api";
-import { type RoonDriver, RoonMediaPlayer } from "./media-player.js";
+import { type RoonDriver, RoonMediaPlayer, SimpleCommands } from "./media-player.js";
 import { calculateVolumeToPercentage } from "./volume.js";
 import { findZoneOutput } from "./zone-mapping.js";
 
@@ -285,7 +285,8 @@ export function newEntityFromZone(zone: Zone, driver: RoonDriver, emptyAttribute
     : mediaPlayerAttributesFromZone(zone, (imageKey) => driver.browseService?.buildImageUrl(imageKey));
   attributes[uc.MediaPlayerAttributes.PlayMediaAction] = [...PLAY_MEDIA_ACTIONS];
   const options = {
-    [uc.MediaPlayerOptions.StableIdSupport]: uc.StableIdSupport.BrowseSupportsStableIdsParam
+    [uc.MediaPlayerOptions.StableIdSupport]: uc.StableIdSupport.BrowseSupportsStableIdsParam,
+    [uc.MediaPlayerOptions.SimpleCommands]: Object.values(SimpleCommands)
   };
   const entity = new RoonMediaPlayer(
     zone.zone_id,

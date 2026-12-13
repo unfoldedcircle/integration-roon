@@ -8,6 +8,21 @@ integration to control Roon. A standalone driver can be used for development or 
 The integration implements the UC Remote [Integration-API](https://github.com/unfoldedcircle/core-api) which
 communicates with JSON messages over WebSocket.
 
+## Simple commands
+
+Besides the standard media-player commands, each Roon media-player entity offers the following simple commands. They
+have no parameters and a defined result, which makes them suitable for activity sequences and button mappings.
+
+| Command          | Description                                                                        |
+| ---------------- | ---------------------------------------------------------------------------------- |
+| `PLAY`           | Start playback. Never pauses, unlike play/pause.                                   |
+| `PAUSE`          | Pause playback. Never starts playback, unlike play/pause.                          |
+| `ROON_RADIO_ON`  | Enable Roon Radio for the zone: Roon continues with similar music after the queue. |
+| `ROON_RADIO_OFF` | Disable Roon Radio for the zone.                                                   |
+| `PAUSE_ALL`      | Pause all zones of the Roon Core.                                                  |
+| `MUTE_ALL`       | Mute all outputs of the Roon Core.                                                 |
+| `UNMUTE_ALL`     | Unmute all outputs of the Roon Core.                                               |
+
 ## Standalone usage
 
 ### Setup
