@@ -36,6 +36,7 @@ import {
 } from "./volume.js";
 import { VolumeCoalescer } from "./volume-coalescer.js";
 import { MediaPositionTracker } from "./media-position.js";
+import { fetchQueue, playFromHere, type QueueItem } from "./roon-queue.js";
 
 const EXCLUDE_ITEMS = [
   "Play Album",
@@ -60,6 +61,13 @@ const EXCLUDE_ITEMS = [
 const SEARCH_MEDIA_TYPE = "search";
 /** Prefix of the media type of items returned by a search limited to a media class, e.g. `search:album`. */
 const SEARCH_CLASS_MEDIA_TYPE_PREFIX = `${SEARCH_MEDIA_TYPE}:`;
+
+/** Media type of the play queue and its items: the media ID of an item is its Roon queue item ID. */
+export const QUEUE_MEDIA_TYPE = "queue";
+/** Media ID of the play queue in the root of the media browser. */
+export const QUEUE_MEDIA_ID = "queue";
+/** Title of the play queue in the media browser. Like the Roon browse titles, it is not translated. */
+const QUEUE_TITLE = "Queue";
 
 /**
  * Media type for the items of a search limited to a media class.
@@ -384,6 +392,10 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
             return uc.StatusCodes.ServiceUnavailable;
           }
 
+          if (mediaType === QUEUE_MEDIA_TYPE) {
+            return await this.playQueueItem(itemKey);
+          }
+
           const searchItem = parseSearchMediaType(mediaType);
           if (mediaType === "library" || mediaType === "track" || searchItem) {
             if (action) {
@@ -586,6 +598,11 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         return uc.StatusCodes.BadRequest;
       }
 
+      // also without the media type: a Roon item key or a root path element is never "queue"
+      if (options.media_type === QUEUE_MEDIA_TYPE || (options.media_id === QUEUE_MEDIA_ID && !options.stable_ids)) {
+        return await this.browseQueue(options);
+      }
+
       // Roon search does not support stable IDs
       if (options.stable_ids === true && options.media_type !== "search") {
         return await this.browseByPath(options);
@@ -642,7 +659,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     }
 
     const browseService = this.roonDriver.browseService;
-    return this.executeBrowse(
+    const result = await this.executeBrowse(
       options,
       () => browseService.browseAndLoad(browseOptions, options.paging.offset, options.paging.limit),
       JSON.stringify(browseOptions),
@@ -650,6 +667,95 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       hierarchy,
       mediaTypeOverride
     );
+    // The play queue is not part of the Roon browse hierarchy: offer it as the first entry of the root.
+    if (
+      !options.media_id &&
+      hierarchy === "browse" &&
+      options.paging.offset === 0 &&
+      typeof result !== "number" &&
+      result.media?.items
+    ) {
+      result.media.items.unshift(
+        new uc.BrowseMediaItem(QUEUE_MEDIA_ID, QUEUE_TITLE, {
+          media_class: KnownMediaClass.Playlist,
+          media_type: QUEUE_MEDIA_TYPE,
+          can_browse: true,
+          can_play: false
+        })
+      );
+      const count = result.pagination.count;
+      return uc.BrowseResult.fromPaging(result.media, options.paging, typeof count === "number" ? count + 1 : count);
+    }
+    return result;
+  }
+
+  /**
+   * Browse the play queue of the zone. The first item is the item which is playing.
+   *
+   * The queue is read-only: the Roon API has no requests to change it. An item can be played with `play_media`, which
+   * continues playback from that item ("play from here").
+   */
+  private async browseQueue(options: uc.BrowseOptions): Promise<uc.StatusCodes | uc.BrowseResult> {
+    const transport = this.roonDriver.roonTransport;
+    if (!transport) {
+      return uc.StatusCodes.ServiceUnavailable;
+    }
+    const queue = await fetchQueue(transport, this.zoneOrOutputId);
+    const page = queue.slice(options.paging.offset, options.paging.offset + options.paging.limit);
+    const items = page.map((item) => this.convertQueueItem(item));
+    const browseItem = new uc.BrowseMediaItem(QUEUE_MEDIA_ID, QUEUE_TITLE, {
+      media_class: KnownMediaClass.Playlist,
+      media_type: QUEUE_MEDIA_TYPE,
+      can_browse: true,
+      can_play: false,
+      items
+    });
+    return uc.BrowseResult.fromPaging(browseItem, options.paging, queue.length);
+  }
+
+  private convertQueueItem(item: QueueItem): uc.BrowseMediaItem {
+    const title = item.three_line?.line1 ?? item.two_line?.line1 ?? item.one_line?.line1;
+    const artist = optionalText(item.three_line?.line2 ?? item.two_line?.line2);
+    const thumbnail =
+      item.image_key && this.roonDriver.browseService
+        ? optionalText(this.roonDriver.browseService.buildImageUrl(item.image_key), MAX_THUMBNAIL_LENGTH)
+        : undefined;
+    return new uc.BrowseMediaItem(String(item.queue_item_id), displayTitle(title), {
+      subtitle: artist,
+      artist,
+      album: optionalText(item.three_line?.line3),
+      duration: typeof item.length === "number" && item.length > 0 ? item.length : undefined,
+      media_class: KnownMediaClass.Track,
+      media_type: QUEUE_MEDIA_TYPE,
+      can_play: true,
+      can_browse: false,
+      thumbnail
+    });
+  }
+
+  /**
+   * Play a queue item: playback continues from that item.
+   *
+   * @param mediaId The media ID of a queue item returned by {@link browseQueue}.
+   */
+  private async playQueueItem(mediaId: string): Promise<uc.StatusCodes> {
+    const queueItemId = Number(mediaId);
+    if (!/^\d+$/.test(mediaId) || !Number.isSafeInteger(queueItemId)) {
+      log.warn(`Play media parameter media_id is not a queue item: ${mediaId}`);
+      return uc.StatusCodes.BadRequest;
+    }
+    const transport = this.roonDriver.roonTransport;
+    if (!transport) {
+      return uc.StatusCodes.ServiceUnavailable;
+    }
+    // Roon doesn't answer a request for an item which is no longer in the queue: check first
+    const queue = await fetchQueue(transport, this.zoneOrOutputId);
+    if (!queue.some((item) => item.queue_item_id === queueItemId)) {
+      log.warn(`Queue item ${queueItemId} is no longer in the play queue of ${this.id}`);
+      return uc.StatusCodes.NotFound;
+    }
+    await playFromHere(transport, this.zoneOrOutputId, queueItemId);
+    return uc.StatusCodes.Ok;
   }
 
   /**
