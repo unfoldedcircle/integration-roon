@@ -8,6 +8,31 @@ integration to control Roon. A standalone driver can be used for development or 
 The integration implements the UC Remote [Integration-API](https://github.com/unfoldedcircle/core-api) which
 communicates with JSON messages over WebSocket.
 
+## Setup
+
+- **First setup**: enable the extension in Roon under _Settings, Extensions_, then select the zones and the settings.
+  The Roon step is skipped if the integration is already paired with a Roon Core. If the Roon Core of an earlier
+  pairing can't be reached, setup asks for its address instead.
+- **Running the setup again** shows the connection status and an action:
+  - _Select zones and settings_ (default).
+  - _Connect to another Roon Core_: forgets the current Roon Core, e.g. after moving Roon Server to new hardware. The
+    extension is then enabled on the Roon Core to use. An address can be entered for a Core which isn't found
+    automatically.
+  - _Reset zones and settings_: all zones are selected, also offline and previously deselected ones, and the settings
+    are set to their defaults. The Roon pairing and the entity IDs of known outputs are kept.
+  - _Delete all configuration data_: zones, settings and the Roon pairing are deleted.
+- **Roon Core address**: the integration finds the Roon Core automatically. If that doesn't work, e.g. because the Core
+  is in another subnet or VLAN, the address can be entered when the setup reports that no Roon Core was found, or with
+  _Connect to another Roon Core_: an IP address or host name, optionally with the port (default 9330). Leave it empty
+  to switch back to automatic discovery.
+- **Settings** on the zones screen:
+  - _Volume step per key press_: device volume steps per volume up / down command, 0 = automatic.
+  - _Volume up / down and mute change all outputs of a grouped zone_: off by default, each entity then controls the
+    volume of its own output.
+
+Changes are only applied when the setup completes; an aborted or failed setup keeps the existing configuration. The
+actions which forget the Roon pairing are the exception: the extension has to be enabled in Roon again.
+
 ## Zones and entities
 
 Each media-player entity controls one Roon output (a speaker or audio device). A Roon zone with several grouped outputs

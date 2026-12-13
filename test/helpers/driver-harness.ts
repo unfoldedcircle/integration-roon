@@ -24,6 +24,10 @@ export interface DriverHandle {
   configDir: string;
   /** Read the stored zone configuration (`roon_config.json`). */
   readConfig(): Record<string, Zone>;
+  /** The content of the settings file `roon_settings.json`, undefined if it doesn't exist. */
+  readSettings(): Record<string, unknown> | undefined;
+  /** The state the Roon API stores in `config.json`: the paired Core and the authorization tokens. */
+  readRoonState(): { paired_core_id?: string; tokens?: Record<string, string> } | undefined;
   /** Stop the driver and remove the configuration directory. */
   stop(): Promise<void>;
 }
@@ -134,12 +138,20 @@ export async function startDriver(
     port,
     configDir,
     readConfig: () => JSON.parse(fs.readFileSync(configFile, "utf-8")),
+    readSettings: () => readJson(path.join(configDir, "roon_settings.json")),
+    readRoonState: () => readJson(path.join(configDir, "config.json"))?.roonstate,
     stop: async () => {
       stopped = true;
       clearTimeout(timer);
       roon._sood_conns.fake?.transport.close();
+      // a connection to a manually entered Core address
+      driver["connection"].stop();
       await driver["driver"].close();
       fs.rmSync(configDir, { recursive: true, force: true });
     }
   };
+}
+
+function readJson(file: string) {
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf-8")) : undefined;
 }

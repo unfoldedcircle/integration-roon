@@ -9,6 +9,7 @@
  */
 
 import test, { type ExecutionContext } from "ava";
+import net from "net";
 import type { Zone } from "node-roon-api";
 import { startDriver, type DriverHandle } from "./helpers/driver-harness.js";
 import { createZone, FakeRoonCore, nowPlayingRadio, nowPlayingTrack, queueItem } from "./helpers/fake-roon-core.js";
@@ -59,6 +60,8 @@ async function start(
     authorized?: boolean;
     discoverable?: boolean;
     pairingTimeoutMs?: number;
+    reconnectDelayMs?: number;
+    connectTimeoutMs?: number;
     ready?: boolean;
     settings?: Record<string, unknown>;
   } = {}
@@ -71,7 +74,11 @@ async function start(
     zones: configured,
     settings: options.settings,
     discoverable: options.discoverable,
-    driver: { pairingTimeoutMs: options.pairingTimeoutMs }
+    driver: {
+      pairingTimeoutMs: options.pairingTimeoutMs,
+      reconnectDelayMs: options.reconnectDelayMs,
+      connectTimeoutMs: options.connectTimeoutMs
+    }
   });
   const remote = await RemoteClient.connectAndSubscribe(driver.port);
   t.teardown(async () => {
@@ -912,7 +919,12 @@ test.serial("setup offers the outputs of the Roon Core and creates an entity for
 
   const setup = await runSetup(remote);
   t.is(setup.result.state, "OK");
-  t.is(setup.title?.en, "Select Roon zones");
+  t.is(setup.title?.en, "Zones and settings");
+  // the Roon Core is already paired: the user doesn't have to enable the extension
+  t.deepEqual(
+    setup.screens.map((s) => s.title),
+    ["Zones and settings"]
+  );
   // all outputs are preselected, sorted by name
   t.deepEqual(
     setup.zones.map((z) => [z.label.en, z.selected]),
@@ -1100,7 +1112,7 @@ test.serial(
 );
 
 test.serial("setup is aborted if the user doesn't confirm", async (t) => {
-  const { driver, remote } = await start(t, { configured: [], ready: false });
+  const { driver, remote } = await start(t, { configured: [], authorized: false, ready: false });
 
   const since = remote.events.length;
   await remote.request("setup_driver", { setup_data: {}, reconfigure: false });
@@ -1118,18 +1130,11 @@ test.serial("setup is aborted if the user doesn't confirm", async (t) => {
 test.serial("an existing configuration is kept if setup is aborted at the zone selection", async (t) => {
   const { driver, remote } = await start(t);
 
-  const since = remote.events.length;
-  await remote.request("setup_driver", { setup_data: {}, reconfigure: true });
-  await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION", {
-    since
+  const aborted = await runSetup(remote, {
+    reconfigure: true,
+    onScreen: (screen) => screen.title !== "Zones and settings"
   });
-  const sinceConfirm = remote.events.length;
-  await remote.request("set_driver_user_data", { confirm: true });
-  await remote.waitForEvent((e) => e.msg === "driver_setup_change" && !!e.msg_data.require_user_action?.input, {
-    since: sinceConfirm
-  });
-  remote.sendEvent("abort_driver_setup", { error: "CANCELED" });
-  await delay(50);
+  t.is(aborted.result.state, "ABORTED");
 
   t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
   t.is((await remote.availableEntities()).length, 2);
@@ -1168,7 +1173,8 @@ test.serial("setup tells the user to enable the extension and continues once it 
   core.authorize();
   await remote.request("set_driver_user_data", { confirm: true });
   const selection = (await userAction(since)).msg_data.require_user_action.input;
-  t.is(selection.settings.length, 3);
+  // info, two zones, and the settings
+  t.is(selection.settings.length, 6);
   await remote.request("set_driver_user_data", { input_values: {} });
   const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
     since
@@ -1201,25 +1207,20 @@ test.serial("setup fails with an authorization error if the extension is never e
 test.serial("setup tells the user if no Roon Core is found", async (t) => {
   const { remote } = await start(t, { configured: [], discoverable: false, pairingTimeoutMs: 100, ready: false });
 
-  const since = remote.events.length;
-  await remote.request("setup_driver", { setup_data: {}, reconfigure: false });
-  let events = since;
-  const titles: string[] = [];
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const event = await remote.waitForEvent(
-      (e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION",
-      { since: events }
-    );
-    titles.push(event.msg_data.require_user_action.confirmation.title.en);
-    events = remote.events.length;
-    await remote.request("set_driver_user_data", { confirm: true });
-  }
-  t.deepEqual(titles, ["User action needed", "No Roon Core found", "No Roon Core found"]);
-  const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
-    since
-  });
-  t.is(result.msg_data.state, "ERROR");
-  t.is(result.msg_data.error, "NOT_FOUND");
+  const setup = await runSetup(remote);
+  t.deepEqual(
+    setup.screens.map((s) => [s.kind, s.title]),
+    [
+      ["confirmation", "User action needed"],
+      ["input", "No Roon Core found"],
+      ["input", "No Roon Core found"]
+    ]
+  );
+  // the user can enter the address of the Core
+  const address = setup.screens[1]!.settings.find((s) => s.id === "address");
+  t.is(address?.field.text?.value, "");
+  t.is(setup.result.state, "ERROR");
+  t.is(setup.result.error, "NOT_FOUND");
 });
 
 test.serial("a failed setup keeps the existing configuration", async (t) => {
@@ -1248,54 +1249,416 @@ test.serial("setup without any Roon zone completes: zones are offered when they 
   await remote.waitForEvent((e) => e.msg === "entity_available" && e.msg_data.entity_id === "1701bedroom", { since });
 });
 
+// --- setup flow: configuration screen, actions and the Roon Core connection -------------------------------------
+
+/** A second Roon Core, e.g. the user moved Roon Server to new hardware. Stopped after the test. */
+async function startSecondCore(t: ExecutionContext, options: { authorized?: boolean } = {}): Promise<FakeRoonCore> {
+  const core = new FakeRoonCore({
+    coreId: "fake-core-2",
+    displayName: "Second Core",
+    zones: [createZone("office", "Office")],
+    authorized: options.authorized
+  });
+  await core.start();
+  t.teardown(() => core.stop());
+  return core;
+}
+
+test.serial(
+  "reconfigure shows the connection status and the actions, zones and settings skip the authorization",
+  async (t) => {
+    const { remote } = await start(t);
+
+    const setup = await runSetup(remote, { reconfigure: true });
+    t.is(setup.result.state, "OK");
+    t.deepEqual(
+      setup.screens.map((s) => s.title),
+      ["Configuration", "Zones and settings"]
+    );
+    const configuration = setup.screens[0]!.settings;
+    t.is(
+      (configuration.find((s) => s.id === "status")!.field.label!.value as Record<string, string>).en,
+      "Connected to the Roon Core *Fake Core*."
+    );
+    const action = configuration.find((s) => s.id === "action")!.field.dropdown!;
+    t.is(action.value, "zones");
+    t.deepEqual(
+      (action.items as { id: string }[]).map((item) => item.id),
+      ["zones", "core", "reset", "delete"]
+    );
+  }
+);
+
+test.serial("the settings are on the zones screen, stored and shown again in the next setup", async (t) => {
+  const { driver, remote } = await start(t, { configured: [], ready: false });
+
+  let setup = await runSetup(remote, { values: { volume_step: "3", group_volume: "true" } });
+  t.is(setup.result.state, "OK");
+  const volumeStep = setup.zonesSettings.find((s) => s.id === "volume_step")!.field.number!;
+  t.is(volumeStep.value, 0);
+  t.is(setup.zonesSettings.find((s) => s.id === "group_volume")!.field.checkbox!.value, false);
+  t.like(driver.readSettings(), { volume_step: 3, group_volume: true });
+  t.is(driver.driver.volumeStep, 3);
+  t.true(driver.driver.groupVolume);
+
+  setup = await runSetup(remote, { reconfigure: true });
+  t.is(setup.zonesSettings.find((s) => s.id === "volume_step")!.field.number!.value, 3);
+  t.is(setup.zonesSettings.find((s) => s.id === "group_volume")!.field.checkbox!.value, true);
+  // submitting the screen unchanged keeps the settings
+  t.like(driver.readSettings(), { volume_step: 3, group_volume: true });
+});
+
+test.serial("reset selects all zones with the default settings and keeps entity IDs and pairing", async (t) => {
+  // the office is switched off: it stays configured
+  const zones = defaultZones();
+  const officeZone = createZone("office", "Office");
+  const { core, driver, remote } = await start(t, { zones, configured: [...zones, officeZone] });
+  await runSetup(remote, {
+    reconfigure: true,
+    select: (zone) => zone.label.en !== "Kitchen",
+    values: { volume_step: "4", group_volume: "true" }
+  });
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [LIVING, officeZone.zone_id].sort());
+  t.deepEqual(Object.keys(driver.readSettings()!.ignored_outputs as object), [KITCHEN_OUT]);
+
+  const setup = await runSetup(remote, { reconfigure: true, action: "reset" });
+  t.is(setup.result.state, "OK");
+  t.deepEqual(
+    setup.screens.map((s) => s.title),
+    ["Configuration", "Zones and settings"]
+  );
+  t.deepEqual(
+    setup.zones.map((z) => [z.label.en, z.selected]),
+    [
+      ["Kitchen", true],
+      ["Living Room", true],
+      ["Office (offline)", true]
+    ]
+  );
+  t.is(setup.zonesSettings.find((s) => s.id === "volume_step")!.field.number!.value, 0);
+  t.is(setup.zonesSettings.find((s) => s.id === "group_volume")!.field.checkbox!.value, false);
+
+  // the kitchen gets its former entity ID back, the office stays
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING, officeZone.zone_id].sort());
+  t.like(driver.readSettings(), { volume_step: 0, group_volume: false, ignored_outputs: {} });
+  t.is(driver.readRoonState()?.paired_core_id, core.coreId);
+  t.is(await remote.command(LIVING, "play_pause"), 200);
+});
+
+test.serial("delete removes zones, settings and the Roon pairing, a new setup starts over", async (t) => {
+  const { core, driver, remote } = await start(t, { settings: { volume_step: 2 } });
+  t.is(driver.readRoonState()?.paired_core_id, core.coreId);
+  // the Core asks the user again for a registration without a token
+  core.requireAuthorization();
+
+  const since = remote.events.length;
+  const setup = await runSetup(remote, { reconfigure: true, action: "delete" });
+  t.is(setup.result.state, "OK");
+  t.deepEqual(
+    setup.screens.map((s) => [s.kind, s.title]),
+    [
+      ["input", "Configuration"],
+      ["confirmation", "Delete all configuration data?"]
+    ]
+  );
+  t.deepEqual(driver.readConfig(), {});
+  t.deepEqual(await remote.availableEntities(), []);
+  t.is(driver.readSettings(), undefined);
+  t.deepEqual(driver.readRoonState(), {});
+  await remote.waitForState(LIVING, "UNAVAILABLE", { since });
+
+  // the driver registers again, without the old token
+  await waitFor(() => core.requestsOf("register").length === 2);
+  t.is(core.requestsOf("register")[1]!.body.token, undefined);
+
+  // a new setup asks the user to enable the extension
+  const next = await runSetup(remote, { onScreen: () => core.authorize() });
+  t.is(next.result.state, "OK");
+  t.deepEqual(
+    next.screens.map((s) => s.title),
+    ["User action needed", "Zones and settings"]
+  );
+  t.is(driver.readRoonState()?.paired_core_id, core.coreId);
+});
+
+test.serial("connect to another Roon Core at a manually entered address", async (t) => {
+  const { core, driver, remote } = await start(t);
+  const second = await startSecondCore(t, { authorized: false });
+
+  const setup = await runSetup(remote, {
+    reconfigure: true,
+    action: "core",
+    address: `127.0.0.1:${second.port}`,
+    onScreen: (screen) => {
+      if (screen.title === "User action needed") {
+        second.authorize();
+      }
+    }
+  });
+  t.is(setup.result.state, "OK");
+  t.deepEqual(
+    setup.screens.map((s) => s.title),
+    ["Configuration", "Connect to another Roon Core", "User action needed", "Zones and settings"]
+  );
+  // the zones of the first Core are offline now, the office is new
+  t.deepEqual(
+    setup.zones.map((z) => [z.label.en, z.selected]),
+    [
+      ["Kitchen (offline)", true],
+      ["Living Room (offline)", true],
+      ["Office", true]
+    ]
+  );
+
+  t.like(driver.readSettings(), { core_address: `127.0.0.1:${second.port}` });
+  const state = driver.readRoonState()!;
+  t.is(state.paired_core_id, second.coreId);
+  t.false(core.coreId in state.tokens!);
+  t.true(second.coreId in state.tokens!);
+  // no discovery anymore: the first Core isn't connected
+  await waitFor(() => core.connections === 0);
+  const since = remote.events.length;
+  await remote.request("subscribe_events", { entity_ids: ["1701office"] });
+  await remote.waitForState("1701office", "STANDBY", { since });
+  t.is(await remote.command("1701office", "play_pause"), 200);
+});
+
+test.serial("a Roon Core which isn't found automatically can be entered by address", async (t) => {
+  const { core, driver, remote } = await start(t, {
+    configured: [],
+    discoverable: false,
+    pairingTimeoutMs: 2000,
+    ready: false
+  });
+
+  const setup = await runSetup(remote, { address: ` 127.0.0.1:${core.port} ` });
+  t.is(setup.result.state, "OK");
+  t.deepEqual(
+    setup.screens.map((s) => s.title),
+    ["User action needed", "No Roon Core found", "Zones and settings"]
+  );
+  t.like(driver.readSettings(), { core_address: `127.0.0.1:${core.port}` });
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN_OUT, LIVING_OUT].sort());
+});
+
+test.serial("the Core of a previous pairing which can't be reached is reported as not found right away", async (t) => {
+  const { core, driver, remote } = await start(t, { pairingTimeoutMs: 2000 });
+  // the Core gets another address: the stored one doesn't work anymore
+  driver.driver["connection"].setAddress({ host: "127.0.0.1", port: 9 });
+  await remote.waitForState(LIVING, "UNAVAILABLE");
+
+  const setup = await runSetup(remote, { reconfigure: true, address: `127.0.0.1:${core.port}` });
+  t.is(setup.result.state, "OK");
+  t.deepEqual(
+    setup.screens.map((s) => s.title),
+    ["Configuration", "No Roon Core found", "Zones and settings"]
+  );
+  t.like(driver.readSettings(), { core_address: `127.0.0.1:${core.port}` });
+});
+
+test.serial("an invalid address is rejected, and an aborted setup doesn't keep the entered address", async (t) => {
+  const { core, driver, remote } = await start(t, {
+    configured: [],
+    discoverable: false,
+    pairingTimeoutMs: 2000,
+    ready: false
+  });
+
+  let setup = await runSetup(remote, {
+    address: "not a host!",
+    onScreen: (screen) => !screen.settings.some((s) => s.id === "invalid")
+  });
+  t.is(setup.result.state, "ABORTED");
+  const invalid = setup.screens.at(-1)!;
+  t.is(invalid.title, "No Roon Core found");
+  t.is(invalid.settings.find((s) => s.id === "address")!.field.text!.value, "not a host!");
+
+  // the Core is found at the address, but the user aborts at the zones screen
+  setup = await runSetup(remote, {
+    address: `127.0.0.1:${core.port}`,
+    onScreen: (screen) => screen.title !== "Zones and settings"
+  });
+  t.is(setup.result.state, "ABORTED");
+  t.is(driver.readSettings()?.core_address, undefined);
+  t.is(driver.driver["connection"].address, null);
+});
+
+test.serial("an address which accepts the connection but doesn't answer is given up and retried", async (t) => {
+  // e.g. another port of Roon Server: measured with a real Core, the WebSocket handshake never completes
+  const accepted: net.Socket[] = [];
+  const silent = net.createServer((socket) => accepted.push(socket));
+  await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  t.teardown(() => {
+    accepted.forEach((socket) => socket.destroy());
+    silent.close();
+  });
+  const silentPort = (silent.address() as net.AddressInfo).port;
+
+  const { core, driver, remote } = await start(t, {
+    configured: [],
+    discoverable: false,
+    settings: { core_address: `127.0.0.1:${silentPort}` },
+    connectTimeoutMs: 100,
+    reconnectDelayMs: 50,
+    pairingTimeoutMs: 2000,
+    ready: false
+  });
+  await waitFor(() => accepted.length >= 3);
+
+  const setup = await runSetup(remote, { address: `127.0.0.1:${core.port}` });
+  t.is(setup.result.state, "OK");
+  t.like(driver.readSettings(), { core_address: `127.0.0.1:${core.port}` });
+  // no further attempts to the old address
+  const attempts = accepted.length;
+  await delay(300);
+  t.is(accepted.length, attempts);
+});
+
+test.serial("a stored Core address is used at startup, and the connection is re-established", async (t) => {
+  const second = await startSecondCore(t);
+  const office = second.zones[0]!;
+  const { remote } = await start(t, {
+    zones: [],
+    configured: [office],
+    discoverable: false,
+    settings: { core_address: `127.0.0.1:${second.port}` },
+    reconnectDelayMs: 100,
+    ready: false
+  });
+  await remote.waitForState(office.zone_id, "STANDBY");
+
+  const since = remote.events.length;
+  second.dropConnections();
+  await remote.waitForState(office.zone_id, "UNAVAILABLE", { since });
+  await remote.waitForState(office.zone_id, "STANDBY", { since });
+  t.is(await remote.command(office.zone_id, "play_pause"), 200);
+});
+
 interface SetupZone {
   id: string;
   label: Record<string, string>;
   selected: boolean;
 }
 
+interface SetupSetting {
+  id: string;
+  label: Record<string, string>;
+  field: Record<string, Record<string, unknown>>;
+}
+
+interface SetupScreen {
+  kind: "confirmation" | "input";
+  title: string;
+  /** The text of a confirmation screen. */
+  message?: string;
+  /** The fields of an input screen. */
+  settings: SetupSetting[];
+}
+
+interface SetupOptions {
+  reconfigure?: boolean;
+  /** The action to choose on the configuration screen of a reconfiguration. Default: select zones and settings. */
+  action?: string;
+  /** Returns true for the zones to select. Default: the preselection is submitted as is. */
+  select?: (zone: SetupZone) => boolean;
+  /** Further values to submit with the zones screen, e.g. settings. */
+  values?: Record<string, string>;
+  /** The value to submit in an address field. Default: the shown value. */
+  address?: string;
+  /** Called for each screen before it is answered. Return false to abort the setup instead. */
+  onScreen?: (screen: SetupScreen) => boolean | void;
+}
+
 /**
- * Run the driver setup as the Remote does: confirm the first screen and submit the zone selection.
+ * Run the driver setup as the Remote does: answer each screen until the setup ends.
  *
- * @param options `select`: returns true for the zones to select. Default: the preselection is submitted as is.
- * @return The final setup event data, and the zones offered in the selection screen (empty if it wasn't shown).
+ * @return The final setup event data, the screens shown, and the zones offered in the zones screen (empty if it
+ *         wasn't shown).
  */
 async function runSetup(
   remote: RemoteClient,
-  options: { reconfigure?: boolean; select?: (zone: SetupZone) => boolean } = {}
-): Promise<{ result: Record<string, unknown>; title?: Record<string, string>; zones: SetupZone[] }> {
+  options: SetupOptions = {}
+): Promise<{
+  result: Record<string, unknown>;
+  title?: Record<string, string>;
+  zones: SetupZone[];
+  screens: SetupScreen[];
+  zonesSettings: SetupSetting[];
+}> {
   const isSetupEvent = (e: { msg: string }) => e.msg === "driver_setup_change";
+  const screens: SetupScreen[] = [];
+  let zones: SetupZone[] = [];
+  let zonesSettings: SetupSetting[] = [];
+  let title: Record<string, string> | undefined;
+
   let since = remote.events.length;
   await remote.request("setup_driver", { setup_data: {}, reconfigure: options.reconfigure ?? false });
-  await remote.waitForEvent((e) => isSetupEvent(e) && !!e.msg_data.require_user_action?.confirmation, { since });
+  for (let count = 0; count < 10; count++) {
+    const event = await remote.waitForEvent(
+      (e) =>
+        isSetupEvent(e) &&
+        (e.msg_data.event_type === "STOP" ||
+          !!e.msg_data.require_user_action?.confirmation ||
+          !!e.msg_data.require_user_action?.input),
+      // the driver can wait for the pairing before it answers
+      { since, timeoutMs: 10_000 }
+    );
+    since = remote.events.length;
+    if (event.msg_data.event_type === "STOP") {
+      return { result: event.msg_data, title, zones, screens, zonesSettings };
+    }
 
-  since = remote.events.length;
-  await remote.request("set_driver_user_data", { confirm: true });
-  const next = await remote.waitForEvent(
-    (e) => isSetupEvent(e) && (e.msg_data.event_type === "STOP" || !!e.msg_data.require_user_action),
-    { since }
-  );
-  if (next.msg_data.event_type === "STOP") {
-    return { result: next.msg_data, zones: [] };
+    const confirmation = event.msg_data.require_user_action.confirmation;
+    if (confirmation) {
+      const screen: SetupScreen = {
+        kind: "confirmation",
+        title: confirmation.title.en,
+        message: confirmation.message1?.en,
+        settings: []
+      };
+      screens.push(screen);
+      if (options.onScreen?.(screen) === false) {
+        break;
+      }
+      await remote.request("set_driver_user_data", { confirm: true });
+      continue;
+    }
+
+    const input = event.msg_data.require_user_action.input;
+    const settings: SetupSetting[] = input.settings;
+    const screen: SetupScreen = { kind: "input", title: input.title.en, settings };
+    screens.push(screen);
+    if (options.onScreen?.(screen) === false) {
+      break;
+    }
+    // the Remote sends all values as strings
+    const values: Record<string, string> = {};
+    if (settings.some((setting) => setting.id === "action")) {
+      values.action = options.action ?? "zones";
+    } else if (settings.some((setting) => setting.id === "address")) {
+      const field = settings.find((setting) => setting.id === "address")!.field.text!;
+      values.address = options.address ?? String(field.value ?? "");
+    } else {
+      title = input.title;
+      zonesSettings = settings;
+      zones = settings
+        .filter((setting) => setting.id.startsWith("zone_"))
+        .map((setting) => ({
+          id: setting.id,
+          label: setting.label,
+          selected: setting.field.checkbox!.value as boolean
+        }));
+      for (const zone of zones) {
+        values[zone.id] = String(options.select ? options.select(zone) : zone.selected);
+      }
+      Object.assign(values, options.values);
+    }
+    await remote.request("set_driver_user_data", { input_values: values });
   }
 
-  const input = next.msg_data.require_user_action.input;
-  const zones: SetupZone[] = input.settings
-    .filter((setting: { field: Record<string, unknown> }) => "checkbox" in setting.field)
-    .map((setting: { id: string; label: Record<string, string>; field: { checkbox: { value: boolean } } }) => ({
-      id: setting.id,
-      label: setting.label,
-      selected: setting.field.checkbox.value
-    }));
-  // the Remote sends all values as strings
-  const inputValues: Record<string, string> = {};
-  for (const zone of zones) {
-    inputValues[zone.id] = String(options.select ? options.select(zone) : zone.selected);
-  }
-  since = remote.events.length;
-  await remote.request("set_driver_user_data", { input_values: inputValues });
-  const result = await remote.waitForEvent((e) => isSetupEvent(e) && e.msg_data.event_type === "STOP", { since });
-  return { result: result.msg_data, title: input.title, zones };
+  remote.sendEvent("abort_driver_setup", { error: "CANCELED" });
+  await delay(50);
+  return { result: { state: "ABORTED" }, title, zones, screens, zonesSettings };
 }
 
 /** Entity attributes without the media position timestamp. */

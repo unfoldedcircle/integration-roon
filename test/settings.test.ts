@@ -53,6 +53,41 @@ test("Settings: the group volume setting is off by default, stored and loaded ag
   t.false(new Settings(dir).groupVolume);
 });
 
+test("Settings: Core address, update of several values and delete", (t) => {
+  const dir = tempDir(t);
+  const settings = new Settings(dir);
+  t.is(settings.coreAddress, null);
+  t.true(settings.update({ volumeStep: 2, coreAddress: { host: "10.0.0.5", port: 9100 } }));
+  let loaded = new Settings(dir);
+  t.deepEqual(loaded.coreAddress, { host: "10.0.0.5", port: 9100 });
+  t.is(loaded.volumeStep, 2);
+  t.false(loaded.groupVolume);
+  const file = JSON.parse(fs.readFileSync(path.join(dir, "roon_settings.json"), "utf-8"));
+  t.is(file.core_address, "10.0.0.5:9100");
+
+  // undefined keeps the value, null switches back to automatic discovery
+  t.true(loaded.update({ groupVolume: true }));
+  t.deepEqual(new Settings(dir).coreAddress, { host: "10.0.0.5", port: 9100 });
+  t.true(loaded.update({ coreAddress: null }));
+  loaded = new Settings(dir);
+  t.is(loaded.coreAddress, null);
+  t.true(loaded.groupVolume);
+
+  t.true(loaded.delete());
+  t.deepEqual(fs.readdirSync(dir), []);
+  t.is(loaded.volumeStep, VOLUME_STEP_AUTO);
+  t.false(loaded.groupVolume);
+  t.true(loaded.delete());
+});
+
+test("Settings: an invalid Core address in the file is ignored", (t) => {
+  const dir = tempDir(t);
+  fs.writeFileSync(path.join(dir, "roon_settings.json"), '{"core_address": "not valid!", "volume_step": 3}');
+  const settings = new Settings(dir);
+  t.is(settings.coreAddress, null);
+  t.is(settings.volumeStep, 3);
+});
+
 test("Settings: defaults without a file, and no file is created by loading", (t) => {
   const dir = tempDir(t);
   const settings = new Settings(dir);

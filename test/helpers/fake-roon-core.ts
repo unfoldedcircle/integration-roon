@@ -234,8 +234,8 @@ export function defaultLibrary(): BrowseNode {
 }
 
 export class FakeRoonCore {
-  readonly coreId = "fake-core-1";
-  readonly displayName = "Fake Core";
+  readonly coreId: string;
+  readonly displayName: string;
   readonly displayVersion = "2.75 (build 1727) production";
 
   /** The current zones. Use the methods to change them, so subscribers are notified. */
@@ -255,6 +255,8 @@ export class FakeRoonCore {
   private server: WebSocketServer | undefined;
   private _port = 0;
   private authorized: boolean;
+  /** Tokens of the registrations the Core accepted: an extension registering with one of them is enabled. */
+  private readonly tokens = new Set<string>();
   private readonly pendingRegistrations: { socket: WebSocket; req: MooRequest }[] = [];
   private readonly zoneSubscriptions = new Map<WebSocket, MooRequest[]>();
   private readonly browseSessions = new Map<string, BrowseLevel[]>();
@@ -264,7 +266,11 @@ export class FakeRoonCore {
   private readonly ungroupedZones = new Map<string, Zone>();
   private readonly handlers = new Map<string, Handler>();
 
-  constructor(options: { zones?: Zone[]; library?: BrowseNode; authorized?: boolean } = {}) {
+  constructor(
+    options: { zones?: Zone[]; library?: BrowseNode; authorized?: boolean; coreId?: string; displayName?: string } = {}
+  ) {
+    this.coreId = options.coreId ?? "fake-core-1";
+    this.displayName = options.displayName ?? "Fake Core";
     this.zones = options.zones ?? [];
     this.library = options.library ?? defaultLibrary();
     this.authorized = options.authorized ?? true;
@@ -330,6 +336,14 @@ export class FakeRoonCore {
     for (const { socket, req } of this.pendingRegistrations.splice(0)) {
       this.sendRegistered(socket, req);
     }
+  }
+
+  /**
+   * A new registration, i.e. without a token issued by this Core, waits until the user enables the extension with
+   * {@link authorize}. Registrations with a known token are still accepted.
+   */
+  requireAuthorization() {
+    this.authorized = false;
   }
 
   /** All requests with the given name, e.g. `control`. */
@@ -509,12 +523,18 @@ export class FakeRoonCore {
     }
   }
 
+  private issueToken(): string {
+    const token = `${this.coreId}-token-${this.tokens.size + 1}`;
+    this.tokens.add(token);
+    return token;
+  }
+
   private sendRegistered(socket: WebSocket, req: MooRequest) {
     this.send(socket, "CONTINUE", req, "Registered", {
       core_id: this.coreId,
       display_name: this.displayName,
       display_version: this.displayVersion,
-      token: "fake-token",
+      token: this.issueToken(),
       provided_services: [TRANSPORT, BROWSE],
       http_port: this._port
     });
@@ -532,7 +552,8 @@ export class FakeRoonCore {
     });
     // An extension which isn't enabled in Roon gets no answer until the user enables it.
     on(`${REGISTRY}/register`, (socket, req) => {
-      if (this.authorized) {
+      const token = req.body.token;
+      if (this.authorized || (typeof token === "string" && this.tokens.has(token))) {
         this.sendRegistered(socket, req);
       } else {
         this.pendingRegistrations.push({ socket, req });
