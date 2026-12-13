@@ -1,0 +1,58 @@
+{
+  "driver": {
+    "description": "Styr Roon med Remote Two/3.",
+    "setup": {
+      "title": "Konfiguration av integration",
+      "info_label": "Konfigurationsprocess",
+      "info": "- Integrationen aktiverar ett tillägg för Roon i ditt nätverk.\n- Tillägget måste godkännas i Roon-applikationen under _Inställningar, Tillägg_.\n- Du väljer vilka Roon-zoner som ska användas. Grupperade zoner visas med sina enskilda utgångar.\n- Zoner som blir tillgängliga senare erbjuds automatiskt som nya entiteter. Kör konfigurationen igen för att ta bort en zon.\n- En mediespelar-entitet skapas för varje zon för att styra uppspelningen och visa omslagsbilder."
+    }
+  },
+  "setup": {
+    "enable_extension": {
+      "title": "Åtgärd krävs",
+      "message": "Öppna Roon, gå till *Inställningar/Tillägg* och klicka på *Aktivera* bredvid Unfolded Circle Roon-integrationen.\n\nKlicka sedan på Nästa."
+    },
+    "not_enabled": {
+      "title": "Tillägget är inte aktiverat",
+      "message": "En Roon Core hittades, men tillägget är inte aktiverat ännu.\n\nÖppna Roon, gå till *Inställningar/Tillägg* och klicka på *Aktivera* bredvid Unfolded Circle Roon-integrationen.\n\nKlicka sedan på Nästa för att försöka igen."
+    },
+    "core_not_found": {
+      "title": "Ingen Roon Core hittades",
+      "message": "Ingen Roon Core hittades i nätverket.\n\nKontrollera att Roon Server körs och är ansluten till samma nätverk som Remote.\n\nKlicka sedan på Nästa för att försöka igen.",
+      "address_hint": "Om Roon Core inte hittas automatiskt i ditt nätverk anger du dess adress."
+    },
+    "configuration": {
+      "title": "Konfiguration",
+      "status_label": "Roon Core",
+      "connected": "Ansluten till Roon Core *{core}*.",
+      "not_connected": "Inte ansluten till en Roon Core.",
+      "address": "Roon Core-adress: {address}",
+      "action": "Åtgärd",
+      "action_zones": "Välj zoner och inställningar",
+      "action_core": "Anslut till en annan Roon Core",
+      "action_reset": "Återställ zoner och inställningar",
+      "action_delete": "Radera alla konfigurationsdata"
+    },
+    "core": {
+      "message": "Integrationen glömmer den nuvarande Roon Core. I nästa steg aktiverar du tillägget i Roon på den Roon Core du vill använda.\n\nLämna adressen tom för att hitta Roon Core automatiskt."
+    },
+    "address": {
+      "label": "Roon Core-adress (valfritt, t.ex. 192.168.1.20 eller 192.168.1.20:9330)",
+      "invalid": "Adressen är ogiltig. Ange en IP-adress eller ett värdnamn, eventuellt följt av ett kolon och porten."
+    },
+    "zones": {
+      "title": "Zoner och inställningar",
+      "label": "Zoner",
+      "message": "Välj de Roon-zoner du vill använda med Remote. En zon som inte är vald får ingen entitet och erbjuds inte igen förrän du väljer den här.",
+      "no_zones": "Inga Roon-zoner hittades. Zoner erbjuds som nya entiteter så snart de är tillgängliga i Roon.",
+      "offline_suffix": "(offline)",
+      "settings_label": "Inställningar",
+      "volume_step": "Volymsteg per knapptryckning (0 = automatiskt)",
+      "group_volume": "Volym +/- och ljud av gäller alla utgångar i en grupperad zon"
+    },
+    "delete": {
+      "title": "Radera alla konfigurationsdata?",
+      "message": "Alla zoner, inställningar och parkopplingen med Roon Core raderas. Integrationens mediespelar-entiteter är sedan inte längre tillgängliga.\n\nFör att använda integrationen igen kör du konfigurationen och aktiverar tillägget i Roon."
+    }
+  }
+}

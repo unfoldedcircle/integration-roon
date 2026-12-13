@@ -1,0 +1,58 @@
+{
+  "driver": {
+    "description": "Control Roon with Remote Two/3.",
+    "setup": {
+      "title": "Integration setup",
+      "info_label": "Setup process",
+      "info": "- The integration will enable an extension for Roon on your network.\n- The extension needs to be authorized in the Roon application under _Settings, Extensions_.\n- You choose which Roon zones to use. Grouped zones are listed with their individual outputs.\n- Zones which become available later are offered as new entities automatically. To remove a zone, run the setup again.\n- A media-player entity is created for each zone to control playback and show media artwork."
+    }
+  },
+  "setup": {
+    "enable_extension": {
+      "title": "User action needed",
+      "message": "Please open Roon, navigate to *Settings/Extensions* and click *Enable* next to the Unfolded Circle Roon Integration.\n\nThen click Next."
+    },
+    "not_enabled": {
+      "title": "Extension not enabled",
+      "message": "A Roon Core was found, but the extension is not enabled yet.\n\nOpen Roon, navigate to *Settings/Extensions* and click *Enable* next to the Unfolded Circle Roon Integration.\n\nThen click Next to try again."
+    },
+    "core_not_found": {
+      "title": "No Roon Core found",
+      "message": "No Roon Core was found on the network.\n\nMake sure the Roon Server is running and connected to the same network as the Remote.\n\nThen click Next to try again.",
+      "address_hint": "If the Roon Core isn't found automatically in your network, enter its address."
+    },
+    "configuration": {
+      "title": "Configuration",
+      "status_label": "Roon Core",
+      "connected": "Connected to the Roon Core *{core}*.",
+      "not_connected": "Not connected to a Roon Core.",
+      "address": "Roon Core address: {address}",
+      "action": "Action",
+      "action_zones": "Select zones and settings",
+      "action_core": "Connect to another Roon Core",
+      "action_reset": "Reset zones and settings",
+      "action_delete": "Delete all configuration data"
+    },
+    "core": {
+      "message": "The integration forgets the current Roon Core. On the next screen, you enable the extension in Roon on the Roon Core you want to use.\n\nLeave the address empty to find the Roon Core automatically."
+    },
+    "address": {
+      "label": "Roon Core address (optional, e.g. 192.168.1.20 or 192.168.1.20:9330)",
+      "invalid": "The address is not valid. Enter an IP address or host name, optionally followed by a colon and the port."
+    },
+    "zones": {
+      "title": "Zones and settings",
+      "label": "Zones",
+      "message": "Select the Roon zones to use with the Remote. A zone which is not selected gets no entity and is not offered again until you select it here.",
+      "no_zones": "No Roon zones found. Zones are offered as new entities as soon as they are available in Roon.",
+      "offline_suffix": "(offline)",
+      "settings_label": "Settings",
+      "volume_step": "Volume step per key press (0 = automatic)",
+      "group_volume": "Volume up / down and mute change all outputs of a grouped zone"
+    },
+    "delete": {
+      "title": "Delete all configuration data?",
+      "message": "All zones, settings and the pairing with the Roon Core are deleted. The media-player entities of this integration become unavailable.\n\nTo use the integration again, run the setup and enable the extension in Roon."
+    }
+  }
+}

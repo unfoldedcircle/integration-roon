@@ -1,0 +1,58 @@
+{
+  "driver": {
+    "description": "Bedien Roon met Remote Two/3.",
+    "setup": {
+      "title": "Integratie-instellingen",
+      "info_label": "Installatieproces",
+      "info": "- De integratie activeert een extensie voor Roon op je netwerk.\n- De extensie moet worden geautoriseerd in de Roon-applicatie onder _Instellingen, Extensies_.\n- Je kiest welke Roon-zones worden gebruikt. Gegroepeerde zones worden met hun afzonderlijke uitgangen weergegeven.\n- Zones die later beschikbaar komen, worden automatisch als nieuwe entiteiten aangeboden. Voer de installatie opnieuw uit om een zone te verwijderen.\n- Voor elke zone wordt een mediaspeler-entiteit aangemaakt om het afspelen te bedienen en albumhoezen weer te geven."
+    }
+  },
+  "setup": {
+    "enable_extension": {
+      "title": "Actie vereist",
+      "message": "Open Roon, ga naar *Instellingen/Extensies* en klik op *Inschakelen* naast de Unfolded Circle Roon-integratie.\n\nKlik daarna op Volgende."
+    },
+    "not_enabled": {
+      "title": "Extensie niet ingeschakeld",
+      "message": "Er is een Roon Core gevonden, maar de extensie is nog niet ingeschakeld.\n\nOpen Roon, ga naar *Instellingen/Extensies* en klik op *Inschakelen* naast de Unfolded Circle Roon-integratie.\n\nKlik daarna op Volgende om het opnieuw te proberen."
+    },
+    "core_not_found": {
+      "title": "Geen Roon Core gevonden",
+      "message": "Er is geen Roon Core gevonden in het netwerk.\n\nControleer of de Roon Server actief is en met hetzelfde netwerk is verbonden als de Remote.\n\nKlik daarna op Volgende om het opnieuw te proberen.",
+      "address_hint": "Als de Roon Core niet automatisch in je netwerk wordt gevonden, voer dan het adres in."
+    },
+    "configuration": {
+      "title": "Configuratie",
+      "status_label": "Roon Core",
+      "connected": "Verbonden met de Roon Core *{core}*.",
+      "not_connected": "Niet verbonden met een Roon Core.",
+      "address": "Adres van de Roon Core: {address}",
+      "action": "Actie",
+      "action_zones": "Zones en instellingen kiezen",
+      "action_core": "Verbinden met een andere Roon Core",
+      "action_reset": "Zones en instellingen resetten",
+      "action_delete": "Alle configuratiegegevens verwijderen"
+    },
+    "core": {
+      "message": "De integratie vergeet de huidige Roon Core. In de volgende stap schakel je de extensie in Roon in op de Roon Core die je wilt gebruiken.\n\nLaat het adres leeg om de Roon Core automatisch te vinden."
+    },
+    "address": {
+      "label": "Adres van de Roon Core (optioneel, bijv. 192.168.1.20 of 192.168.1.20:9330)",
+      "invalid": "Het adres is ongeldig. Voer een IP-adres of hostnaam in, eventueel gevolgd door een dubbele punt en de poort."
+    },
+    "zones": {
+      "title": "Zones en instellingen",
+      "label": "Zones",
+      "message": "Selecteer de Roon-zones die je met de Remote wilt gebruiken. Een niet-geselecteerde zone krijgt geen entiteit en wordt niet meer aangeboden totdat je deze hier selecteert.",
+      "no_zones": "Geen Roon-zones gevonden. Zones worden als nieuwe entiteiten aangeboden zodra ze in Roon beschikbaar zijn.",
+      "offline_suffix": "(offline)",
+      "settings_label": "Instellingen",
+      "volume_step": "Volumestap per toetsdruk (0 = automatisch)",
+      "group_volume": "Volume +/- en dempen gelden voor alle uitgangen van een gegroepeerde zone"
+    },
+    "delete": {
+      "title": "Alle configuratiegegevens verwijderen?",
+      "message": "Alle zones, instellingen en de koppeling met de Roon Core worden verwijderd. De mediaspeler-entiteiten van deze integratie zijn daarna niet meer beschikbaar.\n\nOm de integratie weer te gebruiken, voer je de installatie uit en schakel je de extensie in Roon in."
+    }
+  }
+}

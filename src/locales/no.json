@@ -1,0 +1,58 @@
+{
+  "driver": {
+    "description": "Styr Roon med Remote Two/3.",
+    "setup": {
+      "title": "Oppsett av integrasjon",
+      "info_label": "Oppsettprosess",
+      "info": "- Integrasjonen aktiverer en utvidelse for Roon på nettverket ditt.\n- Utvidelsen må godkjennes i Roon-applikasjonen under _Innstillinger, Utvidelser_.\n- Du velger hvilke Roon-soner som skal brukes. Grupperte soner vises med sine enkelte utganger.\n- Soner som blir tilgjengelige senere, tilbys automatisk som nye entiteter. Kjør oppsettet på nytt for å fjerne en sone.\n- Det opprettes en mediespiller-entitet for hver sone for å styre avspilling og vise coverbilder."
+    }
+  },
+  "setup": {
+    "enable_extension": {
+      "title": "Handling kreves",
+      "message": "Åpne Roon, gå til *Innstillinger/Utvidelser* og klikk på *Aktiver* ved siden av Unfolded Circle Roon-integrasjonen.\n\nKlikk deretter på Neste."
+    },
+    "not_enabled": {
+      "title": "Utvidelsen er ikke aktivert",
+      "message": "En Roon Core ble funnet, men utvidelsen er ikke aktivert ennå.\n\nÅpne Roon, gå til *Innstillinger/Utvidelser* og klikk på *Aktiver* ved siden av Unfolded Circle Roon-integrasjonen.\n\nKlikk deretter på Neste for å prøve igjen."
+    },
+    "core_not_found": {
+      "title": "Ingen Roon Core funnet",
+      "message": "Ingen Roon Core ble funnet på nettverket.\n\nKontroller at Roon Server kjører og er koblet til samme nettverk som Remote.\n\nKlikk deretter på Neste for å prøve igjen.",
+      "address_hint": "Hvis Roon Core ikke blir funnet automatisk i nettverket ditt, skriv inn adressen."
+    },
+    "configuration": {
+      "title": "Konfigurasjon",
+      "status_label": "Roon Core",
+      "connected": "Koblet til Roon Core *{core}*.",
+      "not_connected": "Ikke koblet til en Roon Core.",
+      "address": "Roon Core-adresse: {address}",
+      "action": "Handling",
+      "action_zones": "Velg soner og innstillinger",
+      "action_core": "Koble til en annen Roon Core",
+      "action_reset": "Tilbakestill soner og innstillinger",
+      "action_delete": "Slett alle konfigurasjonsdata"
+    },
+    "core": {
+      "message": "Integrasjonen glemmer gjeldende Roon Core. I neste trinn aktiverer du utvidelsen i Roon på Roon Core-en du vil bruke.\n\nLa adressen stå tom for å finne Roon Core automatisk."
+    },
+    "address": {
+      "label": "Roon Core-adresse (valgfritt, f.eks. 192.168.1.20 eller 192.168.1.20:9330)",
+      "invalid": "Adressen er ugyldig. Skriv inn en IP-adresse eller et vertsnavn, eventuelt etterfulgt av et kolon og porten."
+    },
+    "zones": {
+      "title": "Soner og innstillinger",
+      "label": "Soner",
+      "message": "Velg Roon-sonene du vil bruke med Remote. En sone som ikke er valgt, får ingen entitet og tilbys ikke igjen før du velger den her.",
+      "no_zones": "Fant ingen Roon-soner. Soner tilbys som nye entiteter så snart de er tilgjengelige i Roon.",
+      "offline_suffix": "(frakoblet)",
+      "settings_label": "Innstillinger",
+      "volume_step": "Volumtrinn per tastetrykk (0 = automatisk)",
+      "group_volume": "Volum +/- og demping gjelder alle utganger i en gruppert sone"
+    },
+    "delete": {
+      "title": "Slette alle konfigurasjonsdata?",
+      "message": "Alle soner, innstillinger og paringen med Roon Core slettes. Mediespiller-entitetene til denne integrasjonen er deretter ikke lenger tilgjengelige.\n\nFor å bruke integrasjonen igjen, kjør oppsettet og aktiver utvidelsen i Roon."
+    }
+  }
+}

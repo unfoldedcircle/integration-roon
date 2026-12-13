@@ -20,8 +20,8 @@ import {
   SELECT_ZONES_LABEL,
   SELECT_ZONES_MESSAGE,
   SETTINGS_LABEL,
-  STATUS_ADDRESS,
-  STATUS_CONNECTED,
+  statusAddress,
+  statusConnected,
   STATUS_LABEL,
   STATUS_NOT_CONNECTED,
   VOLUME_STEP_LABEL,
@@ -50,11 +50,6 @@ export enum ConfigurationAction {
   Delete = "delete"
 }
 
-/** Replace a `{name}` placeholder in all languages of a text. */
-export function fillText(text: LanguageText, name: string, value: string): LanguageText {
-  return Object.fromEntries(Object.entries(text).map(([lang, t]) => [lang, t.replaceAll(`{${name}}`, value)]));
-}
-
 /** Join texts per language, e.g. paragraphs. */
 export function joinTexts(texts: LanguageText[], separator = "\n\n"): LanguageText {
   const languages = Object.keys(texts[0] ?? {});
@@ -79,9 +74,9 @@ export function textSetting(id: string, label: LanguageText, text: LanguageText)
  * @param address The manually entered Core address, undefined for automatic discovery.
  */
 export function configurationScreen(coreName: string | undefined, address: string | undefined): SetupSetting[] {
-  const status = [coreName ? fillText(STATUS_CONNECTED, "core", coreName) : STATUS_NOT_CONNECTED];
+  const status = [coreName ? statusConnected(coreName) : STATUS_NOT_CONNECTED];
   if (address) {
-    status.push(fillText(STATUS_ADDRESS, "address", address));
+    status.push(statusAddress(address));
   }
   const action = (id: ConfigurationAction, label: LanguageText) => ({ id, label });
   return [

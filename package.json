@@ -8,15 +8,19 @@
     "format": "prettier --write .",
     "code-check": "prettier --check . && eslint .",
     "lint": "eslint --fix",
-    "test": "tsc && ava \"dist/test/**/*.test.js\"",
-    "build": "tsc",
-    "start": "npm run build && node dist/src/index.js"
+    "test": "npm run build && ava \"dist/test/**/*.test.js\"",
+    "build": "tsc && rm -rf dist/src/locales && cp -r src/locales dist/src/",
+    "start": "npm run build && node dist/src/index.js",
+    "i18n:driver": "node tools/i18n-driver-json.mjs"
   },
   "author": "Unfolded Circle",
   "license": "MPL-2.0",
   "dependencies": {
     "@unfoldedcircle/integration-api": "^0.6.0",
     "debug": "^4.4.3",
+    "i18next": "^27.2.12",
+    "i18next-icu": "^2.7.1",
+    "intl-messageformat": "^12.2.1",
     "node-roon-api": "github:unfoldedcircle/node-roon-api#9498147eae13a7fa6ba45411e162993e8b7d3a2d",
     "node-roon-api-browse": "github:roonlabs/node-roon-api-browse#98adcbaba3a30fd6ce109c1f04cd361536143222",
     "node-roon-api-image": "github:roonlabs/node-roon-api-image#a5f0efaf2dfb5457e91abe326c3a40d865131d32",

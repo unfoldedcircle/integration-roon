@@ -10,22 +10,25 @@ import {
   addressScreen,
   ConfigurationAction,
   configurationScreen,
-  fillText,
   joinTexts,
   parseConfigurationAction,
   parseZonesScreenSettings,
   zonesScreen
 } from "../src/setup-screens.js";
-import { ACTION_CORE, CORE_MESSAGE, STATUS_CONNECTED } from "../src/setup-texts.js";
+import { ACTION_CORE, CORE_MESSAGE, statusConnected } from "../src/setup-texts.js";
 import type { ZoneCandidate } from "../src/zone-selection.js";
 import type { Zone } from "node-roon-api";
 
 type Field = { id: string; label: Record<string, string>; field: Record<string, Record<string, unknown>> };
 
-test("fillText and joinTexts work per language", (t) => {
-  const text = fillText(STATUS_CONNECTED, "core", "Nucleus");
+test("statusConnected fills the Core name in all languages, joinTexts joins per language", (t) => {
+  const text = statusConnected("Nucleus");
   t.is(text.en, "Connected to the Roon Core *Nucleus*.");
+  t.is(Object.keys(text).length, 13);
   t.false(Object.values(text).some((value) => value.includes("{core}")));
+  t.true(Object.values(text).every((value) => value.includes("*Nucleus*")));
+  // a name with ICU syntax is a value, not part of the message
+  t.is(statusConnected("{a} 'b' #").en, "Connected to the Roon Core *{a} 'b' #*.");
   t.deepEqual(
     joinTexts([
       { en: "a", de: "b" },

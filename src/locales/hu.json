@@ -1,0 +1,58 @@
+{
+  "driver": {
+    "description": "Vezéreld a Roont a Remote Two/3 segítségével.",
+    "setup": {
+      "title": "Integráció beállítása",
+      "info_label": "Beállítási folyamat",
+      "info": "- Az integráció bekapcsol egy bővítményt a Roon számára a hálózatodon.\n- A bővítményt engedélyezni kell a Roon alkalmazásban a _Beállítások, Bővítmények_ menüpont alatt.\n- Te választod ki, mely Roon zónákat használod. A csoportosított zónák az egyes kimeneteikkel jelennek meg.\n- A később elérhetővé váló zónák automatikusan új entitásként jelennek meg. Zóna eltávolításához futtasd újra a beállítást.\n- Minden zónához létrejön egy médialejátszó entitás a lejátszás vezérléséhez és a borítóképek megjelenítéséhez."
+    }
+  },
+  "setup": {
+    "enable_extension": {
+      "title": "Beavatkozás szükséges",
+      "message": "Nyisd meg a Roont, lépj a *Beállítások/Bővítmények* menübe, és kattints az *Engedélyezés* gombra az Unfolded Circle Roon integráció mellett.\n\nEzután kattints a Tovább gombra."
+    },
+    "not_enabled": {
+      "title": "A bővítmény nincs engedélyezve",
+      "message": "Találtunk egy Roon Core-t, de a bővítmény még nincs engedélyezve.\n\nNyisd meg a Roont, lépj a *Beállítások/Bővítmények* menübe, és kattints az *Engedélyezés* gombra az Unfolded Circle Roon integráció mellett.\n\nEzután kattints a Tovább gombra az újrapróbálkozáshoz."
+    },
+    "core_not_found": {
+      "title": "Nem található Roon Core",
+      "message": "A hálózaton nem található Roon Core.\n\nEllenőrizd, hogy a Roon Server fut-e, és ugyanahhoz a hálózathoz csatlakozik-e, mint a Remote.\n\nEzután kattints a Tovább gombra az újrapróbálkozáshoz.",
+      "address_hint": "Ha a Roon Core nem található automatikusan a hálózatodon, add meg a címét."
+    },
+    "configuration": {
+      "title": "Konfiguráció",
+      "status_label": "Roon Core",
+      "connected": "Csatlakoztatva a(z) *{core}* Roon Core-hoz.",
+      "not_connected": "Nincs kapcsolat Roon Core-ral.",
+      "address": "Roon Core címe: {address}",
+      "action": "Művelet",
+      "action_zones": "Zónák és beállítások kiválasztása",
+      "action_core": "Csatlakozás egy másik Roon Core-hoz",
+      "action_reset": "Zónák és beállítások visszaállítása",
+      "action_delete": "Az összes konfigurációs adat törlése"
+    },
+    "core": {
+      "message": "Az integráció elfelejti a jelenlegi Roon Core-t. A következő lépésben engedélyezed a bővítményt a Roonban azon a Roon Core-on, amelyet használni szeretnél.\n\nHagyd üresen a címet a Roon Core automatikus kereséséhez."
+    },
+    "address": {
+      "label": "Roon Core címe (opcionális, pl. 192.168.1.20 vagy 192.168.1.20:9330)",
+      "invalid": "A cím érvénytelen. Adj meg egy IP-címet vagy gépnevet, opcionálisan kettősponttal és a porttal."
+    },
+    "zones": {
+      "title": "Zónák és beállítások",
+      "label": "Zónák",
+      "message": "Válaszd ki a Remote-tal használni kívánt Roon zónákat. A ki nem választott zóna nem kap entitást, és nem jelenik meg újra, amíg itt ki nem választod.",
+      "no_zones": "Nem található Roon zóna. A zónák új entitásként jelennek meg, amint elérhetők a Roonban.",
+      "offline_suffix": "(offline)",
+      "settings_label": "Beállítások",
+      "volume_step": "Hangerőlépés gombnyomásonként (0 = automatikus)",
+      "group_volume": "A hangerő +/- és a némítás egy csoportosított zóna összes kimenetére vonatkozik"
+    },
+    "delete": {
+      "title": "Törlöd az összes konfigurációs adatot?",
+      "message": "Az összes zóna, beállítás és a Roon Core-ral való párosítás törlődik. Az integráció médialejátszó entitásai ezután nem lesznek elérhetők.\n\nAz integráció újbóli használatához futtasd a beállítást, és engedélyezd a bővítményt a Roonban."
+    }
+  }
+}

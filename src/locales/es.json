@@ -1,0 +1,58 @@
+{
+  "driver": {
+    "description": "Controla Roon con Remote Two/3.",
+    "setup": {
+      "title": "Configuración de la integración",
+      "info_label": "Proceso de configuración",
+      "info": "- La integración activará una extensión para Roon en tu red.\n- La extensión debe autorizarse en la aplicación Roon en _Ajustes, Extensiones_.\n- Tú eliges qué zonas de Roon se utilizan. Las zonas agrupadas se muestran con sus salidas individuales.\n- Las zonas que estén disponibles más adelante se ofrecen automáticamente como nuevas entidades. Para quitar una zona, vuelve a ejecutar la configuración.\n- Se crea una entidad de reproductor multimedia para cada zona para controlar la reproducción y mostrar las carátulas."
+    }
+  },
+  "setup": {
+    "enable_extension": {
+      "title": "Acción necesaria",
+      "message": "Abre Roon, ve a *Ajustes/Extensiones* y haz clic en *Activar* junto a la integración Roon de Unfolded Circle.\n\nDespués haz clic en Siguiente."
+    },
+    "not_enabled": {
+      "title": "Extensión no activada",
+      "message": "Se ha encontrado un Roon Core, pero la extensión aún no está activada.\n\nAbre Roon, ve a *Ajustes/Extensiones* y haz clic en *Activar* junto a la integración Roon de Unfolded Circle.\n\nDespués haz clic en Siguiente para volver a intentarlo."
+    },
+    "core_not_found": {
+      "title": "No se ha encontrado ningún Roon Core",
+      "message": "No se ha encontrado ningún Roon Core en la red.\n\nAsegúrate de que Roon Server está en ejecución y conectado a la misma red que el Remote.\n\nDespués haz clic en Siguiente para volver a intentarlo.",
+      "address_hint": "Si el Roon Core no se encuentra automáticamente en tu red, introduce su dirección."
+    },
+    "configuration": {
+      "title": "Configuración",
+      "status_label": "Roon Core",
+      "connected": "Conectado al Roon Core *{core}*.",
+      "not_connected": "No conectado a ningún Roon Core.",
+      "address": "Dirección del Roon Core: {address}",
+      "action": "Acción",
+      "action_zones": "Seleccionar zonas y ajustes",
+      "action_core": "Conectar con otro Roon Core",
+      "action_reset": "Restablecer zonas y ajustes",
+      "action_delete": "Eliminar todos los datos de configuración"
+    },
+    "core": {
+      "message": "La integración olvida el Roon Core actual. En el siguiente paso, activas la extensión en Roon en el Roon Core que quieras usar.\n\nDeja la dirección vacía para encontrar el Roon Core automáticamente."
+    },
+    "address": {
+      "label": "Dirección del Roon Core (opcional, p. ej. 192.168.1.20 o 192.168.1.20:9330)",
+      "invalid": "La dirección no es válida. Introduce una dirección IP o un nombre de host, opcionalmente seguido de dos puntos y el puerto."
+    },
+    "zones": {
+      "title": "Zonas y ajustes",
+      "label": "Zonas",
+      "message": "Selecciona las zonas de Roon que quieres usar con el Remote. Una zona no seleccionada no recibe ninguna entidad y no se vuelve a ofrecer hasta que la selecciones aquí.",
+      "no_zones": "No se han encontrado zonas de Roon. Las zonas se ofrecen como nuevas entidades en cuanto están disponibles en Roon.",
+      "offline_suffix": "(sin conexión)",
+      "settings_label": "Ajustes",
+      "volume_step": "Paso de volumen por pulsación de tecla (0 = automático)",
+      "group_volume": "Volumen +/- y silencio actúan sobre todas las salidas de una zona agrupada"
+    },
+    "delete": {
+      "title": "¿Eliminar todos los datos de configuración?",
+      "message": "Se eliminan todas las zonas, los ajustes y la vinculación con el Roon Core. Las entidades de reproductor multimedia de esta integración dejarán de estar disponibles.\n\nPara volver a usar la integración, ejecuta la configuración y activa la extensión en Roon."
+    }
+  }
+}
