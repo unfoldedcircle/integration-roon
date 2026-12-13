@@ -14,6 +14,7 @@ _Changes in the next release_
 - Support for Roon zone grouping: a media-player entity follows its Roon output when the output is grouped with other outputs or ungrouped again, instead of becoming unavailable. Grouped entities show the playback state of the group and control the group; volume, mute and power state stay per output. Based on [#92](https://github.com/unfoldedcircle/integration-roon/pull/92).
 - Discrete `mute` and `unmute` commands, in addition to `mute_toggle`.
 - Simple commands for activity sequences and button mappings: `PLAY`, `PAUSE`, `ROON_RADIO_ON`, `ROON_RADIO_OFF`, `PAUSE_ALL`, `MUTE_ALL`, `UNMUTE_ALL`.
+- Search can be limited to media classes with the `media_classes` search filter: artist, album, track, composer and playlist. The supported classes are announced in the `search_media_classes` attribute.
 
 ### Changed
 
@@ -21,6 +22,7 @@ _Changes in the next release_
 - New setup option "Volume up / down and mute change all outputs of a grouped zone", off by default. When enabled, volume up / down changes all outputs of a grouped zone, each by its own step size, and mute / unmute applies to all of them, like the volume keyboard shortcuts in the Roon apps. The volume slider and the shown volume stay per output. When disabled, volume and mute only change the output of the entity, as before.
 - New setup option "Volume step per key press": number of device volume steps per volume up / down command. The default 0 selects the step automatically.
 - Live radio stations are reported with media type `radio`, music with `music` ([#45](https://github.com/unfoldedcircle/integration-roon/issues/45)). A live stream no longer reports a media position: Roon only provides the time since playback started, which was shown without a duration. Seeking in a live stream returns a bad request error instead of a server error.
+- Faster playback and browsing of path-based media IDs in large libraries: lists are searched in pages of 1000 items and the position of a path element is remembered for the next time.
 
 ### Fixed
 
@@ -52,6 +54,7 @@ _Changes in the next release_
 - Faster volume control: volume commands are acknowledged without waiting for Roon, changes made while a volume request is pending are sent as one request, and the volume attribute is updated right away ([#23](https://github.com/unfoldedcircle/integration-roon/issues/23)).
 - Playing a live radio station with a path-based media ID (e.g. `My Live Radio/<station>`) started playback but returned an error.
 - Update the Roon API library ([node-roon-api#8](https://github.com/unfoldedcircle/node-roon-api/pull/8)): the paired Roon Core is restored after a restart and losing another Roon Core no longer un-pairs the driver, requests on a closed connection return a network error, and discovery no longer fails on a network interface that can't join the multicast group.
+- Playing an album from a search result returned a server error.
 
 ---
 

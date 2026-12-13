@@ -12,8 +12,16 @@ import type { RoonImageOptions } from "node-roon-api-image";
 import { StatusCodes } from "@unfoldedcircle/integration-api";
 import log from "./loggers.js";
 import { mapRoonErrorToStatusCode } from "./util.js";
+import { SEARCH_CATEGORIES, searchSessionKey } from "./search-categories.js";
 
 const PAGE_SIZE = 100;
+/**
+ * Page size for scanning a list for a path element. A Roon Core returns 1000 items about as fast as 100 (measured:
+ * ~35 ms vs. ~15 ms), so a large list is resolved with a tenth of the requests.
+ */
+const PATH_SCAN_PAGE_SIZE = 1000;
+/** Maximum number of remembered item positions for path resolution. */
+const PATH_INDEX_CACHE_SIZE = 500;
 
 /** Default timeout for a single Roon browse or load request. */
 export const BROWSE_REQUEST_TIMEOUT_MS = 10_000;
@@ -66,6 +74,8 @@ function roonRequest<T>(invoke: (cb: (err: string | false, result: T) => void) =
  */
 export class BrowseService {
   private queue: Promise<unknown> = Promise.resolve();
+  /** Position of path elements in their list, as found by the last path resolution. Key: hierarchy and path. */
+  private readonly pathIndexCache = new Map<string, number>();
 
   constructor(
     private browseApi: RoonApiBrowse,
@@ -231,27 +241,50 @@ export class BrowseService {
       let items: Item[] = [];
       let lastFoundItem: Item | undefined;
 
-      for (const element of path) {
+      for (const [level, element] of path.entries()) {
         let found: Item | undefined;
         let searched = 0;
 
         log.debug(`Looking for: ${element}`);
+
+        // A path stored in a button mapping is resolved again and again: try the position where the element was found
+        // the last time. The title is verified, so a changed library only costs the additional request.
+        const cacheKey = JSON.stringify([hierarchy, ...path.slice(0, level + 1)]);
+        const cachedIndex = this.pathIndexCache.get(cacheKey);
+        if (cachedIndex !== undefined) {
+          if (cachedIndex < totalCount) {
+            const loadResult = await this.load({
+              hierarchy,
+              multi_session_key: multiSessionKey,
+              offset: cachedIndex,
+              count: 1
+            });
+            const item = loadResult.items?.[0];
+            if (item?.title === element) {
+              found = item;
+            }
+          }
+          if (!found) {
+            this.pathIndexCache.delete(cacheKey);
+          }
+        }
 
         while (searched < totalCount && !found) {
           const loadResult = await this.load({
             hierarchy,
             multi_session_key: multiSessionKey,
             offset: searched,
-            count: PAGE_SIZE
+            count: PATH_SCAN_PAGE_SIZE
           });
 
           items = loadResult.items ?? [];
           for (const item of items) {
-            searched++;
             if (item.title === element) {
               found = item;
+              this.rememberPathIndex(cacheKey, searched);
               break;
             }
+            searched++;
           }
 
           if (items.length === 0) {
@@ -306,6 +339,20 @@ export class BrowseService {
     }
   }
 
+  /**
+   * Remember the position of a path element in its list. The oldest entry is dropped if the cache is full.
+   */
+  private rememberPathIndex(cacheKey: string, index: number) {
+    this.pathIndexCache.delete(cacheKey);
+    if (this.pathIndexCache.size >= PATH_INDEX_CACHE_SIZE) {
+      const oldest = this.pathIndexCache.keys().next().value;
+      if (oldest !== undefined) {
+        this.pathIndexCache.delete(oldest);
+      }
+    }
+    this.pathIndexCache.set(cacheKey, index);
+  }
+
   buildImageUrl(imageKey: string): string {
     const { width, height, scale, format } = this.imageConfig;
     return `http://${this.coreIp}:${this.roonPort}/api/image/${imageKey}?scale=${scale}&width=${width}&height=${height}&format=${encodeURIComponent(format || "image/jpeg")}`;
@@ -327,21 +374,29 @@ export class BrowseService {
    * - `StatusCodes.ServiceUnavailable` if the browse service is not available.
    * - `StatusCodes.ServerError` if an unexpected error occurs during the operation.
    */
-  playItemById(zoneId: string, mediaId: string, hierarchy: RoonApiBrowseHierarchy = "browse"): Promise<StatusCodes> {
-    // Item keys are only valid in the session they were returned from: use the default session.
-    return this.exclusive(() => this.playItemByIdInternal(zoneId, mediaId, hierarchy));
+  playItemById(
+    zoneId: string,
+    mediaId: string,
+    hierarchy: RoonApiBrowseHierarchy = "browse",
+    multiSessionKey?: string
+  ): Promise<StatusCodes> {
+    // Item keys are only valid in the session they were returned from: the default session, unless the item comes
+    // from a search limited to a media class, see `searchCategory`.
+    return this.exclusive(() => this.playItemByIdInternal(zoneId, mediaId, hierarchy, multiSessionKey));
   }
 
   private async playItemByIdInternal(
     zoneId: string,
     mediaId: string,
-    hierarchy: RoonApiBrowseHierarchy
+    hierarchy: RoonApiBrowseHierarchy,
+    multiSessionKey?: string
   ): Promise<StatusCodes> {
     log.info(`Playing item by ID: ${mediaId}`);
     try {
       // Initial browse call
       let browseResult = await this.browse({
         hierarchy,
+        multi_session_key: multiSessionKey,
         item_key: mediaId,
         zone_or_output_id: zoneId
       });
@@ -360,6 +415,7 @@ export class BrowseService {
       // Load items at the current level
       let loadResult = await this.load({
         hierarchy,
+        multi_session_key: multiSessionKey,
         offset: 0,
         count: 1
       });
@@ -376,6 +432,29 @@ export class BrowseService {
       }
       let hint = firstItem.hint;
 
+      // An album of a search result is a list with the album as its only item: the play actions are one level deeper.
+      if (hint === "list" && browseResult.list?.count === 1 && firstItem.item_key) {
+        log.debug("Item %s contains a single list '%s': looking for the play action there", mediaId, firstItem.title);
+        browseResult = await this.browse({
+          hierarchy,
+          multi_session_key: multiSessionKey,
+          item_key: firstItem.item_key,
+          zone_or_output_id: zoneId
+        });
+        loadResult = await this.load({
+          hierarchy,
+          multi_session_key: multiSessionKey,
+          offset: 0,
+          count: 1
+        });
+        firstItem = loadResult.items?.[0];
+        if (!firstItem) {
+          log.error(`No items found for id: ${mediaId}`);
+          return StatusCodes.NotFound;
+        }
+        hint = firstItem.hint;
+      }
+
       if (hint !== "action" && hint !== "action_list") {
         log.error(
           `Playback requested but item is a list, not a playable action or action_list id: ${mediaId} (hint: ${hint})`
@@ -386,6 +465,7 @@ export class BrowseService {
       if (hint === "action_list") {
         browseResult = await this.browse({
           hierarchy,
+          multi_session_key: multiSessionKey,
           item_key: firstItem.item_key,
           zone_or_output_id: zoneId
         });
@@ -397,6 +477,7 @@ export class BrowseService {
 
         loadResult = await this.load({
           hierarchy,
+          multi_session_key: multiSessionKey,
           offset: 0,
           count: 1
         });
@@ -425,6 +506,7 @@ export class BrowseService {
 
       const execResult = await this.browse({
         hierarchy,
+        multi_session_key: multiSessionKey,
         item_key: playAction.item_key,
         zone_or_output_id: zoneId
       });
@@ -627,6 +709,84 @@ export class BrowseService {
     // Search result item keys are used later by playItemById and browseAndLoad in the default session:
     // don't use a multi_session_key here.
     return this.exclusive(() => this.fullTextSearchInternal(query, offset, count, options.zoneId));
+  }
+
+  /**
+   * Search and return the results of one category, e.g. all albums matching the query.
+   *
+   * Runs in the session of the media class: use {@link searchSessionKey} to browse or play the returned items.
+   *
+   * @param query The search string.
+   * @param mediaClass The media class, one of {@link SEARCH_CATEGORIES}.
+   * @param offset Offset of the first item to load within the category, 0-based.
+   * @param count Number of items to load. With 0 only the number of results is determined.
+   * @param zoneId Optional zone or output ID.
+   * @return The category list with the total number of results in `list.count`, and the loaded items. An unknown media
+   *         class or a search without results in the category returns an empty list.
+   */
+  searchCategory(
+    query: string,
+    mediaClass: string,
+    offset: number,
+    count: number,
+    zoneId?: string
+  ): Promise<BrowseAndLoadResult | StatusCodes> {
+    return this.exclusive(() => this.searchCategoryInternal(query, mediaClass, offset, count, zoneId));
+  }
+
+  private async searchCategoryInternal(
+    query: string,
+    mediaClass: string,
+    offset: number,
+    count: number,
+    zoneId: string | undefined
+  ): Promise<BrowseAndLoadResult | StatusCodes> {
+    const hierarchy = "search";
+    const multiSessionKey = searchSessionKey(mediaClass);
+    const categoryTitle = SEARCH_CATEGORIES[mediaClass];
+    const empty: BrowseAndLoadResult = { list: { title: categoryTitle ?? "", count: 0, level: 1 }, items: [] };
+    if (!categoryTitle) {
+      return empty;
+    }
+    log.info(`Hierarchy search: ${query} (${categoryTitle})`);
+
+    const response = await this.browse({
+      hierarchy,
+      multi_session_key: multiSessionKey,
+      zone_or_output_id: zoneId,
+      pop_all: true,
+      input: query
+    });
+    if (response.action !== "list" || !response.list) {
+      log.warn("Unexpected search action:", response.action);
+      return StatusCodes.ServerError;
+    }
+
+    // the categories are on the first level of the search result, after the top result
+    const topLevel = await this.load({
+      hierarchy,
+      multi_session_key: multiSessionKey,
+      level: 0,
+      offset: 0,
+      count: PAGE_SIZE
+    });
+    const category = (topLevel.items ?? []).find((item) => item.title === categoryTitle && item.hint === "list");
+    if (!category?.item_key) {
+      log.debug("No search results in category %s", categoryTitle);
+      return empty;
+    }
+
+    const header = await this.browse({ hierarchy, multi_session_key: multiSessionKey, item_key: category.item_key });
+    if (header.action !== "list" || !header.list) {
+      log.warn("Unexpected response browsing search category %s: %s", categoryTitle, header.action);
+      return StatusCodes.ServerError;
+    }
+    if (count <= 0 || offset >= header.list.count) {
+      return { list: header.list, items: [] };
+    }
+
+    const loadResult = await this.load({ hierarchy, multi_session_key: multiSessionKey, offset, count });
+    return { list: header.list, items: loadResult.items ?? [] };
   }
 
   private async fullTextSearchInternal(

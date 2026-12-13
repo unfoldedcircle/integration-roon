@@ -13,6 +13,7 @@ import type { Zone } from "node-roon-api";
 import { type RoonDriver, RoonMediaPlayer, SimpleCommands } from "./media-player.js";
 import { calculateVolumeToPercentage } from "./volume.js";
 import { findZoneOutput } from "./zone-mapping.js";
+import { SEARCH_CATEGORIES } from "./search-categories.js";
 
 export const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -35,6 +36,11 @@ export const convertImageToBase64 = (file: fs.PathOrFileDescriptor) => {
  */
 // Note: play actions might not work for all media items. This requires further investigation.
 // Maybe we can also add "Play From Here" and "Start Radio"
+/**
+ * Media classes a search can be limited to. Sent once at entity creation in the `search_media_classes` attribute.
+ */
+export const SEARCH_MEDIA_CLASSES: uc.MediaClass[] = Object.keys(SEARCH_CATEGORIES);
+
 export const PLAY_MEDIA_ACTIONS = [
   uc.KnownMediaPlayAction.PlayNow,
   uc.KnownMediaPlayAction.PlayNext,
@@ -287,6 +293,7 @@ export function newEntityFromZone(zone: Zone, driver: RoonDriver, emptyAttribute
     uc.MediaPlayerFeatures.PlayMedia,
     uc.MediaPlayerFeatures.PlayMediaAction,
     uc.MediaPlayerFeatures.SearchMedia,
+    uc.MediaPlayerFeatures.SearchMediaClasses,
     uc.MediaPlayerFeatures.OnOff,
     uc.MediaPlayerFeatures.Toggle,
     uc.MediaPlayerFeatures.Stop
@@ -306,6 +313,7 @@ export function newEntityFromZone(zone: Zone, driver: RoonDriver, emptyAttribute
     ? { [uc.MediaPlayerAttributes.State]: uc.MediaPlayerStates.Unavailable }
     : mediaPlayerAttributesFromZone(zone, (imageKey) => driver.browseService?.buildImageUrl(imageKey));
   attributes[uc.MediaPlayerAttributes.PlayMediaAction] = [...PLAY_MEDIA_ACTIONS];
+  attributes[uc.MediaPlayerAttributes.SearchMediaClasses] = [...SEARCH_MEDIA_CLASSES];
   const options = {
     [uc.MediaPlayerOptions.StableIdSupport]: uc.StableIdSupport.BrowseSupportsStableIdsParam,
     [uc.MediaPlayerOptions.SimpleCommands]: Object.values(SimpleCommands)

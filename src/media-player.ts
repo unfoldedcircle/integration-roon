@@ -14,6 +14,7 @@ import type { ControlAction, LoopSetting, Output, SourceControl, Volume } from "
 import RoonApiTransport from "node-roon-api-transport";
 import type { Item, RoonApiBrowseHierarchy, RoonApiBrowseOptions } from "node-roon-api-browse";
 import type { BrowseAndLoadResult, BrowseService } from "./roon-browse.js";
+import { SEARCH_CATEGORIES, searchSessionKey } from "./search-categories.js";
 import {
   createMediaPath,
   mapRoonErrorToStatusCode,
@@ -53,6 +54,42 @@ const EXCLUDE_ITEMS = [
   "Search Tidal",
   "Search Qobuz"
 ];
+
+/** Media type of items returned by a search: their item keys belong to the Roon `search` hierarchy. */
+const SEARCH_MEDIA_TYPE = "search";
+/** Prefix of the media type of items returned by a search limited to a media class, e.g. `search:album`. */
+const SEARCH_CLASS_MEDIA_TYPE_PREFIX = `${SEARCH_MEDIA_TYPE}:`;
+
+/**
+ * Media type for the items of a search limited to a media class.
+ *
+ * The media class is part of the media type, because the item keys are only valid in the browse session of that class.
+ */
+export function searchMediaType(mediaClass: string): MediaContentType {
+  return `${SEARCH_CLASS_MEDIA_TYPE_PREFIX}${mediaClass}`;
+}
+
+/**
+ * Get the Roon browse session for a media item from its media type.
+ *
+ * @param mediaType The media type of the item, as returned in a browse or search result.
+ * @return `undefined` if the item doesn't come from a search. Otherwise, the media type to use for child items, and
+ *         the `multi_session_key` of the search session, which is `undefined` for a search without a media class.
+ */
+export function parseSearchMediaType(
+  mediaType: unknown
+): { mediaType: MediaContentType; multiSessionKey: string | undefined } | undefined {
+  if (mediaType === SEARCH_MEDIA_TYPE) {
+    return { mediaType: SEARCH_MEDIA_TYPE, multiSessionKey: undefined };
+  }
+  if (typeof mediaType === "string" && mediaType.startsWith(SEARCH_CLASS_MEDIA_TYPE_PREFIX)) {
+    const mediaClass = mediaType.substring(SEARCH_CLASS_MEDIA_TYPE_PREFIX.length);
+    if (mediaClass in SEARCH_CATEGORIES) {
+      return { mediaType, multiSessionKey: searchSessionKey(mediaClass) };
+    }
+  }
+  return undefined;
+}
 
 /**
  * Additional media-player commands, announced in the `simple_commands` entity option.
@@ -344,15 +381,21 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
             return uc.StatusCodes.ServiceUnavailable;
           }
 
-          if (mediaType === "library" || mediaType === "track" || mediaType === "search") {
+          const searchItem = parseSearchMediaType(mediaType);
+          if (mediaType === "library" || mediaType === "track" || searchItem) {
             if (action) {
               log.warn("Play action parameter is not supported");
             }
             // media_id is a roon browser id
-            // Roon quirk: a media_id returned from a search requires matching hierarchy.
-            const hierarchy: RoonApiBrowseHierarchy = mediaType === "search" ? "search" : "browse";
+            // Roon quirk: a media_id returned from a search requires matching hierarchy and browse session.
+            const hierarchy: RoonApiBrowseHierarchy = searchItem ? "search" : "browse";
 
-            return await this.roonDriver.browseService.playItemById(this.zoneOrOutputId, itemKey, hierarchy);
+            return await this.roonDriver.browseService.playItemById(
+              this.zoneOrOutputId,
+              itemKey,
+              hierarchy,
+              searchItem?.multiSessionKey
+            );
           } else {
             // media_id is a path matching the Roon menu structure
             const pathList = splitMediaPath(itemKey);
@@ -437,6 +480,11 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         return uc.StatusCodes.ServiceUnavailable;
       }
 
+      const mediaClasses = this.searchFilterClasses(search.filter);
+      if (mediaClasses) {
+        return await this.searchMediaClasses(search, mediaClasses);
+      }
+
       const result = await this.roonDriver.browseService.fullTextSearch(
         search.query,
         search.paging.offset,
@@ -460,6 +508,69 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       log.error(`Error searching: ${e}`);
       return mapRoonErrorToStatusCode(e);
     }
+  }
+
+  /**
+   * The media classes of a search filter the search can be limited to.
+   *
+   * @return `undefined` if the search is not limited to media classes. Unsupported classes are ignored: the list is
+   *         empty if only unsupported classes are requested.
+   */
+  private searchFilterClasses(filter: uc.SearchMediaFilter | undefined): string[] | undefined {
+    const requested = filter?.media_classes;
+    if (!Array.isArray(requested) || requested.length === 0) {
+      return undefined;
+    }
+    const classes: string[] = [];
+    for (const mediaClass of requested) {
+      if (typeof mediaClass === "string" && mediaClass in SEARCH_CATEGORIES) {
+        if (!classes.includes(mediaClass)) {
+          classes.push(mediaClass);
+        }
+      } else {
+        log.warn("Ignoring unsupported media class in search filter: %s", mediaClass);
+      }
+    }
+    return classes;
+  }
+
+  /**
+   * Search limited to media classes: the results of the corresponding Roon search categories, one after the other in
+   * the order of the requested classes. Paging applies to the combined list.
+   */
+  private async searchMediaClasses(
+    search: uc.SearchOptions,
+    mediaClasses: string[]
+  ): Promise<uc.StatusCodes | uc.SearchResult> {
+    const browseService = this.roonDriver.browseService;
+    if (!browseService) {
+      return uc.StatusCodes.ServiceUnavailable;
+    }
+
+    const items: uc.BrowseMediaItem[] = [];
+    let total = 0;
+    let offset = search.paging.offset;
+    let remaining = search.paging.limit;
+
+    for (const mediaClass of mediaClasses) {
+      // also query a category if the page is already complete: its number of results is part of the total count
+      const result = await browseService.searchCategory(search.query, mediaClass, offset, remaining);
+      if (typeof result === "number") {
+        return result;
+      }
+      const converted = this.convertItems(result.items, {
+        mediaType: searchMediaType(mediaClass),
+        hierarchy: "search",
+        listLevel: result.list.level,
+        mediaClass
+      });
+      items.push(...converted);
+      total += result.list.count;
+      remaining = Math.max(0, remaining - result.items.length);
+      offset = Math.max(0, offset - result.list.count);
+    }
+
+    return new SearchResult(items, new uc.Pagination(search.paging.page, items.length, total));
   }
 
   async browse(options: uc.BrowseOptions): Promise<uc.StatusCodes | uc.BrowseResult> {
@@ -504,13 +615,16 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     // Roon quirk: a media_id returned from a search requires matching hierarchy.
     // We only have two entry points for now: media browsing and searching.
     // Note: we also store other special media types in `media_type`, not only RoonApiBrowseHierarchy values!
-    const hierarchy: RoonApiBrowseHierarchy = options.media_type === "search" ? "search" : "browse";
-    const mediaTypeOverride = hierarchy === "search" ? "search" : undefined;
+    const searchItem = parseSearchMediaType(options.media_type);
+    const hierarchy: RoonApiBrowseHierarchy = searchItem ? "search" : "browse";
+    const mediaTypeOverride = searchItem?.mediaType;
+    const multiSessionKey = searchItem?.multiSessionKey;
 
     if (!options.media_id) {
       // Reset browse stack to root
       browseOptions = {
         hierarchy,
+        multi_session_key: multiSessionKey,
         pop_all: true
         // zone_or_output_id: this.id // zone is not required for browsing
       };
@@ -518,6 +632,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     } else {
       browseOptions = {
         hierarchy,
+        multi_session_key: multiSessionKey,
         item_key: options.media_id
       };
       contentId = options.media_id;
@@ -656,6 +771,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
    *   - `mediaPath`: media path of the containing list. If set, path-based media IDs are created.
    *   - `hierarchy`: the Roon browse hierarchy of the items, default `browse`.
    *   - `listLevel`: the Roon browse level of the containing list.
+   *   - `mediaClass`: media class to set for all items, e.g. for the results of a search limited to a media class.
    */
   private convertItems(
     items: Item[],
@@ -665,6 +781,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       mediaPath?: string;
       hierarchy?: RoonApiBrowseHierarchy;
       listLevel?: number;
+      mediaClass?: uc.MediaClass;
     }
   ): uc.BrowseMediaItem[] {
     const isRootNavigation = (override?.hierarchy ?? "browse") === "browse" && override?.listLevel === 0;
@@ -704,7 +821,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
 
         // use a media type to indicate this is a native media id. If the client omits the media_type, the media_id is a path
         let mediaContentType: MediaContentType = "library";
-        const mediaClass = this.getMatchingMediaClass(item);
+        const mediaClass = override?.mediaClass ?? this.getMatchingMediaClass(item);
         let canBrowse = true;
         let canPlay = true;
 
