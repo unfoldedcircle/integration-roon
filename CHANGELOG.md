@@ -33,6 +33,7 @@ _Changes in the next release_
 - The media position is sent with its timestamp (`media_position_updated_at`) when playback starts or stops, another item is played or the position jumps, and every 10 seconds during playback, instead of every second. The Remote counts the position itself in between.
 - Setup tells the user why the Roon Core could not be paired: the extension is not enabled in Roon, or no Roon Core was found on the network. The user can try again up to two times without restarting the setup, then setup fails with an authorization or not-found error instead of a timeout ([#39](https://github.com/unfoldedcircle/integration-roon/issues/39)).
 - The setup screens asking to enable the extension are translated, and the "Volume step per key press" setup option is available in all languages of the integration ([#52](https://github.com/unfoldedcircle/integration-roon/issues/52)).
+- The texts shown to the user moved to one locale file per language in `src/locales`, using i18next with ICU messages as in the web configurator, so they can be translated with Crowdin. `npm run i18n:driver` copies the driver metadata texts into `driver.json`. The texts themselves are unchanged ([#52](https://github.com/unfoldedcircle/integration-roon/issues/52)).
 - The integration reports its connection state to the Remote: connected when paired with the Roon Core, connecting while looking for the Roon Core or waiting for the extension to be enabled. Before, it always reported connected.
 
 ### Fixed

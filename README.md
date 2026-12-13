@@ -157,6 +157,26 @@ Additional information:
 - [Node.js API wrapper log namespaces](https://github.com/unfoldedcircle/integration-node-library?tab=readme-ov-file#logging)
   - Enable WebSocket message trace: `ucapi:msg`
 
+## Translations
+
+The texts shown to the user are in [src/locales](src/locales), one JSON file per language. English (`en.json`) is the
+source language. The texts use the [ICU message format](https://unicode-org.github.io/icu/userguide/format_parse/messages/)
+as in the web configurator, e.g. `Connected to the Roon Core *{core}*.`: keep the placeholders in braces as they are.
+
+The Remote shows the language of the user and falls back to English for a missing text. A new language only needs its
+locale file `src/locales/<language code>.json`. `npm run build` copies the files to `dist/src/locales`, which is
+`bin/locales` in the installation archive.
+
+The driver metadata texts (keys `driver.*`: description, setup title and the first setup screen) are read by the Remote
+from `driver.json` before the driver runs. After changing them in a locale file, update `driver.json`:
+
+```shell
+npm run i18n:driver
+```
+
+The tests check that `driver.json` is up to date, that every translation is a valid message with the placeholders of
+the English text, and that every text is used.
+
 ## Versioning
 
 We use [SemVer](http://semver.org/) for versioning. For the versions available, see the

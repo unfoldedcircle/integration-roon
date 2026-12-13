@@ -1,0 +1,58 @@
+{
+  "driver": {
+    "description": "Steruj Roon za pomocą Remote Two/3.",
+    "setup": {
+      "title": "Konfiguracja integracji",
+      "info_label": "Proces konfiguracji",
+      "info": "- Integracja włączy rozszerzenie dla Roon w Twojej sieci.\n- Rozszerzenie musi zostać autoryzowane w aplikacji Roon w sekcji _Ustawienia, Rozszerzenia_.\n- Wybierasz, które strefy Roon mają być używane. Zgrupowane strefy są wyświetlane jako pojedyncze wyjścia.\n- Strefy, które staną się dostępne później, są automatycznie oferowane jako nowe encje. Aby usunąć strefę, uruchom konfigurację ponownie.\n- Dla każdej strefy tworzona jest encja odtwarzacza multimediów do sterowania odtwarzaniem i wyświetlania okładek."
+    }
+  },
+  "setup": {
+    "enable_extension": {
+      "title": "Wymagane działanie",
+      "message": "Otwórz Roon, przejdź do *Ustawienia/Rozszerzenia* i kliknij *Włącz* obok integracji Roon Unfolded Circle.\n\nNastępnie kliknij Dalej."
+    },
+    "not_enabled": {
+      "title": "Rozszerzenie nie jest włączone",
+      "message": "Znaleziono Roon Core, ale rozszerzenie nie jest jeszcze włączone.\n\nOtwórz Roon, przejdź do *Ustawienia/Rozszerzenia* i kliknij *Włącz* obok integracji Roon Unfolded Circle.\n\nNastępnie kliknij Dalej, aby spróbować ponownie."
+    },
+    "core_not_found": {
+      "title": "Nie znaleziono Roon Core",
+      "message": "W sieci nie znaleziono Roon Core.\n\nUpewnij się, że Roon Server jest uruchomiony i podłączony do tej samej sieci co Remote.\n\nNastępnie kliknij Dalej, aby spróbować ponownie.",
+      "address_hint": "Jeśli Roon Core nie zostanie znaleziony automatycznie w Twojej sieci, wpisz jego adres."
+    },
+    "configuration": {
+      "title": "Konfiguracja",
+      "status_label": "Roon Core",
+      "connected": "Połączono z Roon Core *{core}*.",
+      "not_connected": "Brak połączenia z Roon Core.",
+      "address": "Adres Roon Core: {address}",
+      "action": "Działanie",
+      "action_zones": "Wybierz strefy i ustawienia",
+      "action_core": "Połącz z innym Roon Core",
+      "action_reset": "Resetuj strefy i ustawienia",
+      "action_delete": "Usuń wszystkie dane konfiguracji"
+    },
+    "core": {
+      "message": "Integracja zapomni bieżący Roon Core. W następnym kroku włączysz rozszerzenie w Roon na Roon Core, którego chcesz używać.\n\nPozostaw adres pusty, aby automatycznie znaleźć Roon Core."
+    },
+    "address": {
+      "label": "Adres Roon Core (opcjonalnie, np. 192.168.1.20 lub 192.168.1.20:9330)",
+      "invalid": "Adres jest nieprawidłowy. Wpisz adres IP lub nazwę hosta, opcjonalnie z dwukropkiem i numerem portu."
+    },
+    "zones": {
+      "title": "Strefy i ustawienia",
+      "label": "Strefy",
+      "message": "Wybierz strefy Roon, których chcesz używać z Remote. Strefa, która nie jest wybrana, nie otrzymuje encji i nie jest ponownie oferowana, dopóki nie wybierzesz jej tutaj.",
+      "no_zones": "Nie znaleziono stref Roon. Strefy są oferowane jako nowe encje, gdy tylko staną się dostępne w Roon.",
+      "offline_suffix": "(offline)",
+      "settings_label": "Ustawienia",
+      "volume_step": "Krok głośności na naciśnięcie przycisku (0 = automatycznie)",
+      "group_volume": "Głośność +/- i wyciszenie dotyczą wszystkich wyjść zgrupowanej strefy"
+    },
+    "delete": {
+      "title": "Usunąć wszystkie dane konfiguracji?",
+      "message": "Wszystkie strefy, ustawienia i parowanie z Roon Core zostaną usunięte. Encje odtwarzacza multimediów tej integracji przestaną być dostępne.\n\nAby ponownie używać integracji, uruchom konfigurację i włącz rozszerzenie w Roon."
+    }
+  }
+}

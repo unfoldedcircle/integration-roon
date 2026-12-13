@@ -1,0 +1,58 @@
+{
+  "driver": {
+    "description": "Ohjaa Roonia Remote Two/3 -laitteella.",
+    "setup": {
+      "title": "Integraation asetukset",
+      "info_label": "Asetusprosessi",
+      "info": "- Integraatio ottaa käyttöön Roon-laajennuksen verkossasi.\n- Laajennus on valtuutettava Roon-sovelluksessa kohdassa _Asetukset, Laajennukset_.\n- Valitset käytettävät Roon-alueet. Ryhmitetyt alueet näytetään yksittäisinä lähtöinä.\n- Myöhemmin saataville tulevat alueet tarjotaan automaattisesti uusina entiteetteinä. Poista alue suorittamalla asetus uudelleen.\n- Jokaiselle alueelle luodaan mediasoitinentiteetti, jolla ohjataan toistoa ja näytetään kansikuvat."
+    }
+  },
+  "setup": {
+    "enable_extension": {
+      "title": "Toimenpide tarvitaan",
+      "message": "Avaa Roon, siirry kohtaan *Asetukset/Laajennukset* ja valitse *Ota käyttöön* Unfolded Circle Roon -integraation kohdalla.\n\nValitse sitten Seuraava."
+    },
+    "not_enabled": {
+      "title": "Laajennusta ei ole otettu käyttöön",
+      "message": "Roon Core löytyi, mutta laajennusta ei ole vielä otettu käyttöön.\n\nAvaa Roon, siirry kohtaan *Asetukset/Laajennukset* ja valitse *Ota käyttöön* Unfolded Circle Roon -integraation kohdalla.\n\nValitse sitten Seuraava yrittääksesi uudelleen."
+    },
+    "core_not_found": {
+      "title": "Roon Corea ei löytynyt",
+      "message": "Verkosta ei löytynyt Roon Corea.\n\nVarmista, että Roon Server on käynnissä ja yhdistetty samaan verkkoon kuin Remote.\n\nValitse sitten Seuraava yrittääksesi uudelleen.",
+      "address_hint": "Jos Roon Corea ei löydy verkostasi automaattisesti, anna sen osoite."
+    },
+    "configuration": {
+      "title": "Määritykset",
+      "status_label": "Roon Core",
+      "connected": "Yhdistetty Roon Coreen *{core}*.",
+      "not_connected": "Ei yhteyttä Roon Coreen.",
+      "address": "Roon Coren osoite: {address}",
+      "action": "Toiminto",
+      "action_zones": "Valitse alueet ja asetukset",
+      "action_core": "Yhdistä toiseen Roon Coreen",
+      "action_reset": "Palauta alueet ja asetukset",
+      "action_delete": "Poista kaikki määritystiedot"
+    },
+    "core": {
+      "message": "Integraatio unohtaa nykyisen Roon Coren. Seuraavassa vaiheessa otat laajennuksen käyttöön Roonissa siinä Roon Coressa, jota haluat käyttää.\n\nJätä osoite tyhjäksi, jotta Roon Core löydetään automaattisesti."
+    },
+    "address": {
+      "label": "Roon Coren osoite (valinnainen, esim. 192.168.1.20 tai 192.168.1.20:9330)",
+      "invalid": "Osoite ei kelpaa. Anna IP-osoite tai isäntänimi, valinnaisesti kaksoispisteen ja portin kanssa."
+    },
+    "zones": {
+      "title": "Alueet ja asetukset",
+      "label": "Alueet",
+      "message": "Valitse Roon-alueet, joita haluat käyttää Remoten kanssa. Valitsematon alue ei saa entiteettiä, eikä sitä tarjota uudelleen ennen kuin valitset sen täällä.",
+      "no_zones": "Roon-alueita ei löytynyt. Alueita tarjotaan uusina entiteetteinä heti, kun ne ovat käytettävissä Roonissa.",
+      "offline_suffix": "(offline)",
+      "settings_label": "Asetukset",
+      "volume_step": "Äänenvoimakkuuden askel näppäinpainallusta kohden (0 = automaattinen)",
+      "group_volume": "Äänenvoimakkuus +/- ja mykistys koskevat kaikkia ryhmitetyn alueen lähtöjä"
+    },
+    "delete": {
+      "title": "Poistetaanko kaikki määritystiedot?",
+      "message": "Kaikki alueet, asetukset ja yhdistäminen Roon Coreen poistetaan. Tämän integraation mediasoitinentiteetit eivät ole sen jälkeen käytettävissä.\n\nJos haluat käyttää integraatiota uudelleen, suorita asetus ja ota laajennus käyttöön Roonissa."
+    }
+  }
+}
