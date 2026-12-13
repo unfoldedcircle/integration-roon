@@ -545,6 +545,64 @@ test.serial("Remote standby disconnects from Roon, wake-up reconnects", async (t
   await remote.waitForState(LIVING, "PAUSED", { since });
 });
 
+test.serial("the device state reports if the Roon Core is paired", async (t) => {
+  const { core, remote } = await start(t);
+  const deviceStates = (since = 0) =>
+    remote.events
+      .slice(since)
+      .filter((e) => e.msg === "device_state")
+      .map((e) => e.msg_data.state);
+  const waitForDeviceState = (state: string, since: number) =>
+    remote.waitForEvent((e) => e.msg === "device_state" && e.msg_data.state === state, { since });
+
+  await waitForDeviceState("CONNECTED", 0);
+  t.is((await remote.request("get_device_state")).msg_data.state, "CONNECTED");
+
+  // the Roon Core is lost and comes back
+  let since = remote.events.length;
+  core.dropConnections();
+  await waitForDeviceState("CONNECTING", since);
+  await waitForDeviceState("CONNECTED", since);
+  t.deepEqual(deviceStates(since), ["CONNECTING", "CONNECTED"]);
+
+  // the Remote always gets an answer to its connect request
+  since = remote.events.length;
+  remote.sendEvent("connect");
+  await waitForDeviceState("CONNECTED", since);
+
+  // nothing is sent during standby: the Roon connection is closed on purpose
+  since = remote.events.length;
+  remote.sendEvent("enter_standby");
+  await waitFor(() => core.connections === 0);
+  await delay(100);
+  t.deepEqual(deviceStates(since), []);
+  remote.sendEvent("exit_standby");
+  await waitForDeviceState("CONNECTED", since);
+  t.deepEqual(deviceStates(since), ["CONNECTING", "CONNECTED"]);
+
+  since = remote.events.length;
+  remote.sendEvent("disconnect");
+  await waitForDeviceState("DISCONNECTED", since);
+  core.dropConnections();
+  await waitFor(() => core.requestsOf("subscribe_zones").length === 4);
+  await delay(50);
+  t.deepEqual(deviceStates(since), ["DISCONNECTED"]);
+});
+
+test.serial("the device state is connecting while no Roon Core is paired", async (t) => {
+  const { core, remote } = await start(t, { authorized: false, ready: false });
+
+  await remote.waitForEvent((e) => e.msg === "device_state");
+  t.is(remote.events.find((e) => e.msg === "device_state")?.msg_data.state, "CONNECTING");
+  t.is((await remote.request("get_device_state")).msg_data.state, "CONNECTING");
+  t.is((await remote.entityStates())[LIVING]!.state, "UNAVAILABLE");
+
+  // the user enables the extension in Roon
+  core.authorize();
+  await remote.waitForEvent((e) => e.msg === "device_state" && e.msg_data.state === "CONNECTED");
+  await remote.waitForState(LIVING, "PLAYING");
+});
+
 test.serial("entity states are sent again when the Remote subscribes", async (t) => {
   const { driver, remote } = await start(t);
 
