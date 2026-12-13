@@ -62,6 +62,7 @@ function createPlayer(options: {
     roonTransport: transport,
     browseService: (options.browseService ?? null) as BrowseService | null,
     getDefaultZoneOutput: () => options.output,
+    getZoneOrOutputId: (entityId: string) => entityId,
     setEntityState: () => {},
     updateEntityAttributes: (_entityId, attributes) => {
       attributeUpdates.push(attributes);

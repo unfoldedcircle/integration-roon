@@ -33,6 +33,8 @@ import {
 } from "./util.js";
 import { type RoonDriver as RoonDriverInterface, RoonMediaPlayer } from "./media-player.js";
 
+import { entityIdsForZone, entityOutputId, findZoneOutput } from "./zone-mapping.js";
+
 import os from "os";
 
 /** Maximum time to wait for the Roon Core pairing during setup. */
@@ -198,11 +200,11 @@ export default class RoonDriver implements RoonDriverInterface {
         log.info(`Subscribe: ${entityId}`);
 
         // update entity with current Zone information
-        const zone = this.roonTransport?.zone_by_zone_id(entityId);
+        const zone = this.currentZone(entityId);
         if (zone) {
-          log.debug(`Zone data: ${JSON.stringify(zone)}`);
+          log.debug("Zone data: %j", zone);
           // Not diffed: the Remote needs the full current attribute set after subscribing.
-          const attr = { ...entity.attributes, ...this.zoneAttributes(zone) };
+          const attr = { ...entity.attributes, ...this.zoneAttributes(zone, entityId) };
           this.driver.getConfiguredEntities().updateEntityAttributes(entity.id, attr);
         } else {
           // Send entity change with last known information to update UI
@@ -266,6 +268,17 @@ export default class RoonDriver implements RoonDriverInterface {
     switch (cmd) {
       case "Changed": {
         const data = msg as SubscribeZoneChanged;
+        // Grouping and ungrouping outputs is reported in a single message: the zones of the outputs are removed and
+        // the zone containing them now is added. An entity follows its output: only the added and changed zones are
+        // applied here, availability is checked once the whole message is processed.
+        forEachSafe(
+          data.zones_removed,
+          (zoneId) => {
+            log.info(`Zone removed: ${zoneId}`);
+          },
+          "Zone removed"
+        );
+
         forEachSafe(
           data.zones_added,
           (zone: Zone) => {
@@ -273,15 +286,6 @@ export default class RoonDriver implements RoonDriverInterface {
             this.updateMediaPlayerFromZone(zone);
           },
           "Zone added"
-        );
-
-        forEachSafe(
-          data.zones_removed,
-          (zoneId) => {
-            log.info(`Zone removed: ${zoneId}`);
-            this.setEntityState(zoneId, uc.MediaPlayerStates.Unavailable);
-          },
-          "Zone removed"
         );
 
         if (data.zones_changed) {
@@ -296,28 +300,29 @@ export default class RoonDriver implements RoonDriverInterface {
         } else if (data.zones_seek_changed) {
           forEachSafe(
             data.zones_seek_changed,
-            (zone) => {
-              // ignore zone if it's not in our zone configuration
-              if (!this.config.hasZone(zone.zone_id)) {
-                return;
+            (seekChange) => {
+              // the seek position of a zone applies to all entities with an output in that zone
+              const zone = this.roonTransport?.zone_by_zone_id(seekChange.zone_id);
+              for (const entityId of this.entityIdsForZone(zone)) {
+                if (!this.driver.getConfiguredEntities().contains(entityId)) {
+                  continue;
+                }
+                this.driver.getConfiguredEntities().updateEntityAttributes(entityId, {
+                  [uc.MediaPlayerAttributes.MediaPosition]: seekChange.seek_position ?? 0
+                });
               }
-              if (!this.driver.getConfiguredEntities().contains(zone.zone_id)) {
-                log.debug(`Configured entity not found, not updating seek: ${zone.zone_id}`);
-                return;
-              }
-
-              this.driver.getConfiguredEntities().updateEntityAttributes(zone.zone_id, {
-                [uc.MediaPlayerAttributes.MediaPosition]: zone.seek_position ?? 0
-              });
             },
             "Zone seek changed"
           );
+        }
+
+        if (data.zones_removed || data.zones_added) {
+          this.updateEntityAvailability();
         }
         break;
       }
       case "Subscribed": {
         const data = msg as SubscribeZoneSubscribed;
-        const roonZoneIds = new Set((Array.isArray(data.zones) ? data.zones : []).map((zone) => zone?.zone_id));
         forEachSafe(
           data.zones,
           (zone) => {
@@ -328,13 +333,8 @@ export default class RoonDriver implements RoonDriverInterface {
           "Zone subscribed"
         );
 
-        // Configured zones that Roon doesn't report are not available (e.g. zone or endpoint offline)
-        this.config.forEachZone((zone) => {
-          if (!roonZoneIds.has(zone.zone_id)) {
-            log.info(`Configured zone not available in Roon: ${zone.display_name} (${zone.zone_id})`);
-            this.setEntityState(zone.zone_id, uc.MediaPlayerStates.Unavailable);
-          }
-        });
+        // Configured entities whose output isn't part of any Roon zone are not available (e.g. endpoint offline)
+        this.updateEntityAvailability();
         break;
       }
       case "Unsubscribed": {
@@ -345,31 +345,91 @@ export default class RoonDriver implements RoonDriverInterface {
   }
 
   /**
-   * Update configured media-player entity from given zone.
+   * The zones stored in the configuration. The zone ID of a configured zone is the entity ID.
+   */
+  private configuredZones(): Zone[] {
+    const zones: Zone[] = [];
+    this.config.forEachZone((zone) => zones.push(zone));
+    return zones;
+  }
+
+  /**
+   * All configured entities with an output in the given current Roon zone. See `zone-mapping.ts`.
+   */
+  private entityIdsForZone(zone: Zone | null | undefined): string[] {
+    return entityIdsForZone(this.configuredZones(), zone);
+  }
+
+  /**
+   * The Roon zone an entity currently belongs to: the zone containing the output the entity is bound to.
+   *
+   * @param entityId The entity ID, which is the ID of the configured zone.
+   * @return The current zone, or undefined if the output isn't part of any zone, or the zones aren't known yet.
+   */
+  private currentZone(entityId: string): Zone | undefined {
+    const outputId = entityOutputId(this.config.getZone(entityId));
+    const zone = outputId
+      ? this.roonTransport?.zone_by_output_id(outputId)
+      : this.roonTransport?.zone_by_zone_id(entityId);
+    return zone ?? undefined;
+  }
+
+  /**
+   * Set all configured entities to unavailable whose output isn't part of any current Roon zone.
+   *
+   * Only sends a state change: an entity which is already unavailable is not updated again.
+   */
+  private updateEntityAvailability() {
+    this.config.forEachZone((configuredZone) => {
+      const entityId = configuredZone.zone_id;
+      const entity = this.driver.getConfiguredEntities().getEntity(entityId);
+      if (!entity || this.currentZone(entityId)) {
+        return;
+      }
+      if (entity.attributes?.[uc.MediaPlayerAttributes.State] === uc.MediaPlayerStates.Unavailable) {
+        return;
+      }
+      log.info(`Configured zone not available in Roon: ${configuredZone.display_name} (${entityId})`);
+      this.setEntityState(entityId, uc.MediaPlayerStates.Unavailable);
+    });
+  }
+
+  /**
+   * Update all configured media-player entities with an output in the given zone.
+   *
+   * A grouped zone contains the outputs of multiple entities: all of them show the playback state of the group, each
+   * with the volume, mute and power state of its own output.
    *
    * @param {Object} zone The Roon zone
+   * @return true if at least one configured entity belongs to the zone.
    */
   private updateMediaPlayerFromZone(zone: Zone): boolean {
     if (!zone) {
       return false;
     }
-    // ignore zone if it's not in our zone configuration
-    if (!this.config.hasZone(zone.zone_id)) {
-      return false;
+    let updated = false;
+    // ignore zone if it doesn't contain an output of our zone configuration
+    for (const entityId of this.entityIdsForZone(zone)) {
+      if (this.updateEntityFromZone(entityId, zone)) {
+        updated = true;
+      }
     }
+    return updated;
+  }
 
-    if (!this.driver.getConfiguredEntities().contains(zone.zone_id)) {
+  private updateEntityFromZone(entityId: string, zone: Zone): boolean {
+    if (!this.driver.getConfiguredEntities().contains(entityId)) {
       log.info(`Configured entity not found, not updating: ${zone.display_name}`);
       return false;
     }
-    const entity = this.driver.getConfiguredEntities().getEntity(zone.zone_id) as RoonMediaPlayer;
+    const entity = this.driver.getConfiguredEntities().getEntity(entityId) as RoonMediaPlayer;
     if (!entity) {
       return false;
     }
-    entity.updateStandbySupport(getStandbySupport(zone));
+    entity.updateStandbySupport(getStandbySupport(zone, entityOutputId(this.config.getZone(entityId))));
 
     // only send attributes that changed: one event per zone change, none if nothing changed
-    const zoneAttr = this.zoneAttributes(zone);
+    const zoneAttr = this.zoneAttributes(zone, entityId);
     if (entity.volumeChangePending) {
       // Roon reports the volume applied so far: keep the optimistic value until all volume changes are sent
       delete zoneAttr[uc.MediaPlayerAttributes.Volume];
@@ -378,14 +438,21 @@ export default class RoonDriver implements RoonDriverInterface {
     if (Object.keys(attr).length === 0) {
       return true;
     }
-    return this.driver.getConfiguredEntities().updateEntityAttributes(zone.zone_id, attr);
+    return this.driver.getConfiguredEntities().updateEntityAttributes(entityId, attr);
   }
 
   /**
-   * Build the complete media-player attribute set for the given zone, including the artwork URL.
+   * Build the complete media-player attribute set of an entity for the given zone, including the artwork URL.
+   *
+   * @param zone The current Roon zone of the entity.
+   * @param entityId The entity: volume, mute and power state are taken from the output the entity is bound to.
    */
-  private zoneAttributes(zone: Zone): uc.EntityAttributes {
-    return mediaPlayerAttributesFromZone(zone, (imageKey) => this.browseService?.buildImageUrl(imageKey));
+  private zoneAttributes(zone: Zone, entityId: string): uc.EntityAttributes {
+    return mediaPlayerAttributesFromZone(
+      zone,
+      (imageKey) => this.browseService?.buildImageUrl(imageKey),
+      entityOutputId(this.config.getZone(entityId))
+    );
   }
 
   private async handleRoonCorePaired(core: Core) {
@@ -503,13 +570,22 @@ export default class RoonDriver implements RoonDriverInterface {
   }
 
   /**
-   * Get the default output of a zone.
+   * Get the output of an entity: the output the entity is bound to, with its current volume and source controls.
    *
-   * Uses the live zone from the Roon transport subscription. The zone stored during setup is only a fallback, e.g.,
-   * if the zone subscription hasn't been established yet: its volume and source control information might be outdated.
+   * Uses the live zone from the Roon transport subscription, also if the output is grouped with other outputs. The
+   * output stored during setup is only a fallback, e.g., if the zone subscription hasn't been established yet: its
+   * volume and source control information might be outdated.
+   *
+   * @param zoneId The entity ID, which is the ID of the configured zone.
    */
   public getDefaultZoneOutput(zoneId: string): Output | undefined {
-    return this.roonTransport?.zone_by_zone_id(zoneId)?.outputs?.[0] ?? this.config.getZone(zoneId)?.outputs?.[0];
+    const configuredOutput = this.config.getZone(zoneId)?.outputs?.[0];
+    const liveOutput = findZoneOutput(this.currentZone(zoneId), configuredOutput?.output_id);
+    return liveOutput ?? configuredOutput;
+  }
+
+  public getZoneOrOutputId(entityId: string): string {
+    return entityOutputId(this.config.getZone(entityId)) ?? entityId;
   }
 
   public setEntityState(entityId: string, state: uc.MediaPlayerStates) {
