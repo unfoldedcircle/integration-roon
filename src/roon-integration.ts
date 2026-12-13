@@ -358,6 +358,12 @@ export default class RoonDriver implements RoonDriverInterface {
       log.info("Roon Core is paired, skipping the extension authorization");
       return this.showZonesScreen();
     }
+    if (this.connection.pairedCoreId && !this.connection.coreReachable) {
+      // the extension was enabled before: the Core can't be reached, e.g. its address changed
+      log.warn("Roon Core of the previous pairing not found");
+      this.pairingRetries++;
+      return this.showCoreNotFoundScreen(false);
+    }
     return this.showEnableExtensionScreen();
   }
 
@@ -397,9 +403,10 @@ export default class RoonDriver implements RoonDriverInterface {
 
     let candidates = zoneCandidates(this.configuredZones(), zones, this.settings.ignoredOutputs);
     if (this.setupReset) {
-      // start over: all current zones are selected. The entity IDs of known outputs are kept, so the entities on the
-      // Remote stay valid.
-      candidates = candidates.map((candidate) => ({ ...candidate, selected: candidate.online }));
+      // start over: all zones are selected, also the ones the user deselected before. Offline zones stay selected: an
+      // output is often only switched off. The entity IDs of known outputs are kept, so the entities on the Remote stay
+      // valid.
+      candidates = candidates.map((candidate) => ({ ...candidate, selected: true }));
     }
     this.pendingSelection = { candidates, zones };
     this.setupStep = "zones";

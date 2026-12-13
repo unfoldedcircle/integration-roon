@@ -1302,14 +1302,17 @@ test.serial("the settings are on the zones screen, stored and shown again in the
   t.like(driver.readSettings(), { volume_step: 3, group_volume: true });
 });
 
-test.serial("reset selects all current zones with the default settings and keeps entity IDs and pairing", async (t) => {
-  const { core, driver, remote } = await start(t);
+test.serial("reset selects all zones with the default settings and keeps entity IDs and pairing", async (t) => {
+  // the office is switched off: it stays configured
+  const zones = defaultZones();
+  const officeZone = createZone("office", "Office");
+  const { core, driver, remote } = await start(t, { zones, configured: [...zones, officeZone] });
   await runSetup(remote, {
     reconfigure: true,
     select: (zone) => zone.label.en !== "Kitchen",
     values: { volume_step: "4", group_volume: "true" }
   });
-  t.deepEqual(Object.keys(driver.readConfig()), [LIVING]);
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [LIVING, officeZone.zone_id].sort());
   t.deepEqual(Object.keys(driver.readSettings()!.ignored_outputs as object), [KITCHEN_OUT]);
 
   const setup = await runSetup(remote, { reconfigure: true, action: "reset" });
@@ -1322,14 +1325,15 @@ test.serial("reset selects all current zones with the default settings and keeps
     setup.zones.map((z) => [z.label.en, z.selected]),
     [
       ["Kitchen", true],
-      ["Living Room", true]
+      ["Living Room", true],
+      ["Office (offline)", true]
     ]
   );
   t.is(setup.zonesSettings.find((s) => s.id === "volume_step")!.field.number!.value, 0);
   t.is(setup.zonesSettings.find((s) => s.id === "group_volume")!.field.checkbox!.value, false);
 
-  // the kitchen gets its former entity ID back
-  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
+  // the kitchen gets its former entity ID back, the office stays
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING, officeZone.zone_id].sort());
   t.like(driver.readSettings(), { volume_step: 0, group_volume: false, ignored_outputs: {} });
   t.is(driver.readRoonState()?.paired_core_id, core.coreId);
   t.is(await remote.command(LIVING, "play_pause"), 200);
@@ -1429,6 +1433,21 @@ test.serial("a Roon Core which isn't found automatically can be entered by addre
   );
   t.like(driver.readSettings(), { core_address: `127.0.0.1:${core.port}` });
   t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN_OUT, LIVING_OUT].sort());
+});
+
+test.serial("the Core of a previous pairing which can't be reached is reported as not found right away", async (t) => {
+  const { core, driver, remote } = await start(t, { pairingTimeoutMs: 2000 });
+  // the Core gets another address: the stored one doesn't work anymore
+  driver.driver["connection"].setAddress({ host: "127.0.0.1", port: 9 });
+  await remote.waitForState(LIVING, "UNAVAILABLE");
+
+  const setup = await runSetup(remote, { reconfigure: true, address: `127.0.0.1:${core.port}` });
+  t.is(setup.result.state, "OK");
+  t.deepEqual(
+    setup.screens.map((s) => s.title),
+    ["Configuration", "No Roon Core found", "Zones and settings"]
+  );
+  t.like(driver.readSettings(), { core_address: `127.0.0.1:${core.port}` });
 });
 
 test.serial("an invalid address is rejected, and an aborted setup doesn't keep the entered address", async (t) => {

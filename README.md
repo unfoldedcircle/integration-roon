@@ -11,14 +11,15 @@ communicates with JSON messages over WebSocket.
 ## Setup
 
 - **First setup**: enable the extension in Roon under _Settings, Extensions_, then select the zones and the settings.
-  The Roon step is skipped if the integration is already paired with a Roon Core.
+  The Roon step is skipped if the integration is already paired with a Roon Core. If the Roon Core of an earlier
+  pairing can't be reached, setup asks for its address instead.
 - **Running the setup again** shows the connection status and an action:
   - _Select zones and settings_ (default).
   - _Connect to another Roon Core_: forgets the current Roon Core, e.g. after moving Roon Server to new hardware. The
     extension is then enabled on the Roon Core to use. An address can be entered for a Core which isn't found
     automatically.
-  - _Reset zones and settings_: all current zones are selected and the settings are set to their defaults. The Roon
-    pairing and the entity IDs of known outputs are kept.
+  - _Reset zones and settings_: all zones are selected, also offline and previously deselected ones, and the settings
+    are set to their defaults. The Roon pairing and the entity IDs of known outputs are kept.
   - _Delete all configuration data_: zones, settings and the Roon pairing are deleted.
 - **Roon Core address**: the integration finds the Roon Core automatically. If that doesn't work, e.g. because the Core
   is in another subnet or VLAN, the address can be entered when the setup reports that no Roon Core was found, or with
