@@ -726,7 +726,9 @@ export default class RoonDriver implements RoonDriverInterface {
 
   private async handleDisconnect() {
     this.roonApiStatus?.set_status("Disconnected", false);
-    // TODO unsubscribe from Roon? how?
+    // The Roon connection and zone subscription stay active: they keep the zone state and the available outputs
+    // current, so a reconnecting Remote gets the current attributes right away. The connection is only closed in
+    // standby (#56), see handleEnterStandby.
     this.connectionRequested = false;
     await this.updateDeviceState(true);
   }
