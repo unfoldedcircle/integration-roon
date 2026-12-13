@@ -1,0 +1,794 @@
+/**
+ * Integration tests: the complete driver between a simulated Remote and a fake Roon Core.
+ *
+ * Covers what unit tests can't: the connection life cycle, the zone subscription, and commands, media browsing and
+ * setup from the Integration API message to the Roon request and back.
+ *
+ * @copyright (c) 2026 by Unfolded Circle ApS.
+ * @license Mozilla Public License Version 2.0, see LICENSE for more details.
+ */
+
+import test, { type ExecutionContext } from "ava";
+import type { Zone } from "node-roon-api";
+import { startDriver, type DriverHandle } from "./helpers/driver-harness.js";
+import { createZone, FakeRoonCore, nowPlayingRadio, nowPlayingTrack } from "./helpers/fake-roon-core.js";
+import { RemoteClient } from "./helpers/remote-client.js";
+
+const LIVING = "1601living";
+const LIVING_OUT = "1701living";
+const KITCHEN = "1601kitchen";
+const KITCHEN_OUT = "1701kitchen";
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Two zones which can be grouped: the living room is playing a track, the kitchen is stopped. */
+function defaultZones(): Zone[] {
+  const living = createZone("living", "Living Room", {
+    state: "playing",
+    is_next_allowed: true,
+    is_previous_allowed: true,
+    is_pause_allowed: true,
+    is_seek_allowed: true,
+    now_playing: nowPlayingTrack("Heart of Gold", "Neil Young", "Harvest", 187, 12) as Zone["now_playing"]
+  });
+  const kitchen = createZone("kitchen", "Kitchen");
+  living.outputs[0]!.can_group_with_output_ids = [LIVING_OUT, KITCHEN_OUT];
+  kitchen.outputs[0]!.can_group_with_output_ids = [LIVING_OUT, KITCHEN_OUT];
+  kitchen.outputs[0]!.volume!.value = 20;
+  return [living, kitchen];
+}
+
+interface Setup {
+  core: FakeRoonCore;
+  driver: DriverHandle;
+  remote: RemoteClient;
+}
+
+/**
+ * Start a fake Core and the driver, and connect a Remote which has all configured zones as entities.
+ *
+ * @param options `zones`: zones of the Core, `configured`: zones stored in the driver configuration (default: all
+ *                zones of the Core), `ready`: wait until the entities have their state from Roon (default: true),
+ *                `settings`: the stored driver settings.
+ */
+async function start(
+  t: ExecutionContext,
+  options: {
+    zones?: Zone[];
+    configured?: Zone[];
+    authorized?: boolean;
+    ready?: boolean;
+    settings?: Record<string, unknown>;
+  } = {}
+): Promise<Setup> {
+  const zones = options.zones ?? defaultZones();
+  const core = new FakeRoonCore({ zones, authorized: options.authorized });
+  await core.start();
+  const configured = options.configured ?? zones;
+  const driver = await startDriver(core, { zones: configured, settings: options.settings });
+  const remote = await RemoteClient.connectAndSubscribe(driver.port);
+  t.teardown(async () => {
+    remote.close();
+    await driver.stop();
+    await core.stop();
+  });
+
+  if (options.ready ?? true) {
+    for (const zone of configured) {
+      if (core.zone(zone.zone_id)) {
+        await remote.waitForAttributes(zone.zone_id, (a) => a.state !== undefined && a.state !== "UNAVAILABLE");
+      }
+    }
+  }
+  return { core, driver, remote };
+}
+
+// The driver reads its configuration from environment variables: all tests run one after the other.
+
+test.serial("configured zones are available entities and get their state from Roon", async (t) => {
+  const { remote } = await start(t);
+
+  const entities = await remote.availableEntities();
+  t.deepEqual(entities.map((e) => e.entity_id).sort(), [KITCHEN, LIVING].sort());
+  t.deepEqual(
+    entities.map((e) => e.entity_type),
+    ["media_player", "media_player"]
+  );
+  t.deepEqual(entities.find((e) => e.entity_id === LIVING)?.name, { en: "Living Room" });
+
+  const states = await remote.entityStates();
+  const living = states[LIVING]!;
+  t.is(living.state, "PLAYING");
+  t.is(living.media_title, "Heart of Gold");
+  t.is(living.media_artist, "Neil Young");
+  t.is(living.media_album, "Harvest");
+  t.is(living.media_duration, 187);
+  t.is(living.media_position, 12);
+  t.is(living.media_type, "music");
+  t.is(living.volume, 40);
+  t.is(living.muted, false);
+  t.is(living.shuffle, false);
+  t.is(living.repeat, "OFF");
+  t.regex(living.media_image_url as string, /^http:\/\/127\.0\.0\.1:\d+\/api\/image\/img-track\?/);
+
+  const kitchen = states[KITCHEN]!;
+  t.is(kitchen.state, "STANDBY");
+  t.is(kitchen.media_title, "");
+  t.is(kitchen.media_image_url, "");
+  t.is(kitchen.volume, 20);
+});
+
+test.serial("zone changes are sent as entity changes with the changed attributes only", async (t) => {
+  const { core, remote } = await start(t);
+
+  let since = remote.events.length;
+  core.changeZone(LIVING, (zone) => (zone.state = "paused"));
+  await remote.waitForState(LIVING, "PAUSED", { since });
+  t.deepEqual(remote.entityChanges(LIVING, since), [{ state: "PAUSED" }]);
+
+  since = remote.events.length;
+  core.changeZone(LIVING, (zone) => {
+    zone.now_playing = nowPlayingTrack("Harvest", "Neil Young", "Harvest", 191) as Zone["now_playing"];
+    zone.state = "playing";
+  });
+  await remote.waitForState(LIVING, "PLAYING", { since });
+  t.deepEqual(remote.entityChanges(LIVING, since), [
+    { state: "PLAYING", media_title: "Harvest", media_duration: 191, media_position: 0 }
+  ]);
+
+  // no event for the other zone, and none if nothing changed
+  since = remote.events.length;
+  core.changeZone(LIVING, () => {});
+  core.changeZone(KITCHEN, (zone) => (zone.outputs[0]!.volume!.is_muted = true));
+  await remote.waitForAttributes(KITCHEN, (a) => a.muted === true, { since });
+  t.deepEqual(remote.entityChanges(LIVING, since), []);
+  t.deepEqual(remote.entityChanges(KITCHEN, since), [{ muted: true }]);
+});
+
+test.serial("a live radio station is reported as radio without a media position", async (t) => {
+  const zones = defaultZones();
+  zones[1]!.state = "playing";
+  zones[1]!.now_playing = nowPlayingRadio("Radio Paradise") as unknown as Zone["now_playing"];
+  const { core, remote } = await start(t, { zones });
+
+  const kitchen = (await remote.entityStates())[KITCHEN]!;
+  t.is(kitchen.state, "PLAYING");
+  t.is(kitchen.media_type, "radio");
+  t.is(kitchen.media_title, "Radio Paradise");
+  t.is(kitchen.media_artist, "");
+  t.is(kitchen.media_duration, 0);
+  t.is(kitchen.media_position, 0);
+
+  // Roon counts the time since the stream was started
+  const since = remote.events.length;
+  core.seek(KITCHEN, 5);
+  core.seek(LIVING, 13);
+  await remote.waitForAttributes(LIVING, (a) => a.media_position === 13, { since });
+  t.deepEqual(remote.entityChanges(KITCHEN, since), []);
+
+  t.is(await remote.command(KITCHEN, "seek", { media_position: 30 }), 400);
+  t.is(core.requestsOf("seek").length, 0);
+});
+
+test.serial("transport commands are sent to Roon and the result comes back as an entity change", async (t) => {
+  const { core, remote } = await start(t);
+
+  let since = remote.events.length;
+  t.is(await remote.command(LIVING, "play_pause"), 200);
+  await remote.waitForState(LIVING, "PAUSED", { since });
+  t.deepEqual(core.requestsOf("control").at(-1)?.body, { zone_or_output_id: LIVING_OUT, control: "playpause" });
+
+  for (const [cmd, control] of [
+    ["next", "next"],
+    ["previous", "previous"],
+    ["stop", "stop"],
+    ["PLAY", "play"],
+    ["PAUSE", "pause"]
+  ]) {
+    t.is(await remote.command(LIVING, cmd!), 200, cmd);
+    t.is(core.requestsOf("control").at(-1)?.body.control, control, cmd);
+  }
+
+  t.is(await remote.command(LIVING, "seek", { media_position: 60 }), 200);
+  t.deepEqual(core.requestsOf("seek").at(-1)?.body, { zone_or_output_id: LIVING_OUT, how: "absolute", seconds: 60 });
+
+  since = remote.events.length;
+  t.is(await remote.command(LIVING, "shuffle", { shuffle: true }), 200);
+  await remote.waitForAttributes(LIVING, (a) => a.shuffle === true, { since });
+  t.is(await remote.command(LIVING, "repeat", { repeat: "ALL" }), 200);
+  await remote.waitForAttributes(LIVING, (a) => a.repeat === "ALL", { since });
+  t.is(await remote.command(LIVING, "repeat", { repeat: "SOMETIMES" }), 400);
+
+  t.is(await remote.command(LIVING, "ROON_RADIO_OFF"), 200);
+  t.is(core.zone(LIVING)?.settings?.auto_radio, false);
+
+  core.changeZone(KITCHEN, (zone) => (zone.state = "playing"));
+  t.is(await remote.command(LIVING, "PAUSE_ALL"), 200);
+  t.is(core.zone(KITCHEN)?.state, "paused");
+
+  since = remote.events.length;
+  t.is(await remote.command(LIVING, "MUTE_ALL"), 200);
+  await remote.waitForAttributes(KITCHEN, (a) => a.muted === true, { since });
+  await remote.waitForAttributes(LIVING, (a) => a.muted === true, { since });
+
+  t.is(await remote.command(LIVING, "no_such_command"), 400);
+  t.is(await remote.command("unknown-entity", "play_pause"), 404);
+});
+
+test.serial("a Roon error or a hanging Roon request is answered with an error", async (t) => {
+  const { core, remote } = await start(t);
+
+  core.onRequest("transport", "control", () => "ZoneNotFound");
+  t.is(await remote.command(LIVING, "play_pause"), 503);
+
+  core.onRequest("transport", "seek", () => "SomethingElse");
+  t.is(await remote.command(LIVING, "seek", { media_position: 1 }), 500);
+
+  // the driver gives up after 5 s
+  core.unanswered.add("change_settings");
+  const started = Date.now();
+  t.is(await remote.command(LIVING, "shuffle", { shuffle: true }, 8000), 503);
+  t.true(Date.now() - started >= 4900);
+
+  // still working
+  t.is(await remote.command(LIVING, "mute"), 200);
+});
+
+test.serial("volume and mute commands address the output of the entity", async (t) => {
+  const { core, remote } = await start(t);
+
+  let since = remote.events.length;
+  t.is(await remote.command(LIVING, "volume", { volume: 55 }), 200);
+  await remote.waitForAttributes(LIVING, (a) => a.volume === 55, { since });
+  await waitFor(() => core.requestsOf("change_volume").length === 1);
+  t.deepEqual(core.requestsOf("change_volume")[0]?.body, { output_id: LIVING_OUT, how: "absolute", value: 55 });
+
+  t.is(await remote.command(LIVING, "volume", { volume: 101 }), 400);
+  t.is(await remote.command(LIVING, "volume", {}), 400);
+
+  since = remote.events.length;
+  t.is(await remote.command(LIVING, "mute_toggle"), 200);
+  await remote.waitForAttributes(LIVING, (a) => a.muted === true, { since });
+  t.is(await remote.command(LIVING, "unmute"), 200);
+  await remote.waitForAttributes(LIVING, (a) => a.muted === false, { since });
+  t.deepEqual(
+    core.requestsOf("mute").map((r) => r.body),
+    [
+      { output_id: LIVING_OUT, how: "mute" },
+      { output_id: LIVING_OUT, how: "unmute" }
+    ]
+  );
+});
+
+test.serial("repeated volume steps are acknowledged at once and sent to Roon as few requests", async (t) => {
+  const { core, remote } = await start(t);
+  // a real Core applies volume changes on a 500 ms tick
+  core.volumeDelayMs = 150;
+
+  const since = remote.events.length;
+  const started = Date.now();
+  const codes = await Promise.all(Array.from({ length: 8 }, () => remote.command(LIVING, "volume_up")));
+  const elapsed = Date.now() - started;
+  t.deepEqual(codes, Array(8).fill(200));
+  t.true(elapsed < 100, `commands took ${elapsed} ms`);
+
+  // the volume attribute follows the key presses without waiting for Roon, and never jumps back
+  await remote.waitForAttributes(LIVING, (a) => a.volume === 48, { since });
+  await waitFor(() => core.output(LIVING_OUT)?.volume?.value === 48);
+  await delay(450);
+  const volumes = remote
+    .entityChanges(LIVING, since)
+    .map((a) => a.volume)
+    .filter((v) => v !== undefined);
+  t.deepEqual(volumes, [41, 42, 43, 44, 45, 46, 47, 48]);
+
+  const requests = core.requestsOf("change_volume").map((r) => r.body);
+  t.true(requests.length <= 3, `${requests.length} requests`);
+  t.is(
+    requests.reduce((sum, r) => sum + (r.value as number), 0),
+    8
+  );
+  t.true(requests.every((r) => r.how === "relative_step" && r.output_id === LIVING_OUT));
+});
+
+test.serial("on and off use the standby control of the output, or play and stop without one", async (t) => {
+  const zones = defaultZones();
+  zones[0]!.outputs[0]!.source_controls = [
+    { control_key: "amp", display_name: "Amplifier", supports_standby: true, status: "selected" }
+  ];
+  const { core, remote } = await start(t, { zones });
+
+  let since = remote.events.length;
+  t.is(await remote.command(LIVING, "off"), 200);
+  await remote.waitForState(LIVING, "OFF", { since });
+  t.deepEqual(core.requestsOf("standby").at(-1)?.body, { output_id: LIVING_OUT, control_key: "amp" });
+
+  since = remote.events.length;
+  t.is(await remote.command(LIVING, "on"), 200);
+  await remote.waitForState(LIVING, "PLAYING", { since });
+  t.deepEqual(core.requestsOf("convenience_switch").at(-1)?.body, { output_id: LIVING_OUT, control_key: "amp" });
+
+  // no standby control: stop and play
+  core.changeZone(KITCHEN, (zone) => {
+    zone.now_playing = nowPlayingTrack("Harvest", "Neil Young", "Harvest", 191) as Zone["now_playing"];
+    zone.state = "playing";
+  });
+  t.is(await remote.command(KITCHEN, "off"), 200);
+  t.deepEqual(core.requestsOf("control").at(-1)?.body, { zone_or_output_id: KITCHEN_OUT, control: "stop" });
+  t.is(await remote.command(KITCHEN, "on"), 200);
+  t.deepEqual(core.requestsOf("control").at(-1)?.body, { zone_or_output_id: KITCHEN_OUT, control: "play" });
+});
+
+test.serial("grouped zones: both entities stay available and keep their own volume", async (t) => {
+  const { core, remote } = await start(t);
+  const muteRequests = core.requestsOf("mute").length;
+
+  let since = remote.events.length;
+  core.groupOutputs([LIVING_OUT, KITCHEN_OUT]);
+  // the kitchen joins the playback of the living room
+  const kitchen = await remote.waitForState(KITCHEN, "PLAYING", { since });
+  t.is(kitchen.media_title, "Heart of Gold");
+  await delay(50);
+  t.false(remote.entityChanges(LIVING, since).some((a) => a.state === "UNAVAILABLE"));
+  t.false(remote.entityChanges(KITCHEN, since).some((a) => a.state === "UNAVAILABLE"));
+  let states = await remote.entityStates();
+  t.is(states[LIVING]!.volume, 40);
+  t.is(states[KITCHEN]!.volume, 20);
+
+  // volume of one member
+  since = remote.events.length;
+  t.is(await remote.command(KITCHEN, "volume", { volume: 30 }), 200);
+  await waitFor(() => core.output(KITCHEN_OUT)?.volume?.value === 30);
+  t.is(core.output(LIVING_OUT)?.volume?.value, 40);
+
+  // without the group volume setting, volume steps and mute only change the output of the entity
+  t.is(await remote.command(KITCHEN, "volume_up"), 200);
+  await waitFor(() => core.output(KITCHEN_OUT)?.volume?.value === 31);
+  t.is(await remote.command(KITCHEN, "mute"), 200);
+  t.deepEqual(
+    core
+      .requestsOf("mute")
+      .slice(muteRequests)
+      .map((r) => r.body),
+    [{ output_id: KITCHEN_OUT, how: "mute" }]
+  );
+  await delay(50);
+  t.is(core.output(LIVING_OUT)?.volume?.value, 40);
+
+  // playback control of any member acts on the group
+  since = remote.events.length;
+  t.is(await remote.command(KITCHEN, "play_pause"), 200);
+  await remote.waitForState(LIVING, "PAUSED", { since });
+  await remote.waitForState(KITCHEN, "PAUSED", { since });
+
+  since = remote.events.length;
+  core.ungroupOutputs([KITCHEN_OUT]);
+  await remote.waitForState(KITCHEN, "STANDBY", { since });
+  await delay(50);
+  t.false(remote.entityChanges(LIVING, since).some((a) => a.state === "UNAVAILABLE"));
+  states = await remote.entityStates();
+  t.is(states[LIVING]!.state, "PLAYING");
+  t.is(states[KITCHEN]!.volume, 31);
+});
+
+test.serial("grouped zones with the group volume setting: volume steps and mute change all outputs", async (t) => {
+  const { core, remote } = await start(t, { settings: { group_volume: true } });
+
+  let since = remote.events.length;
+  core.groupOutputs([LIVING_OUT, KITCHEN_OUT]);
+  await remote.waitForState(KITCHEN, "PLAYING", { since });
+
+  since = remote.events.length;
+  t.is(await remote.command(KITCHEN, "volume_up"), 200);
+  await waitFor(() => core.output(LIVING_OUT)?.volume?.value === 41 && core.output(KITCHEN_OUT)?.volume?.value === 21);
+  // each entity shows the volume of its own output
+  await remote.waitForAttributes(KITCHEN, (a) => a.volume === 21, { since });
+  await remote.waitForAttributes(LIVING, (a) => a.volume === 41, { since });
+
+  t.is(await remote.command(LIVING, "mute"), 200);
+  t.deepEqual(
+    core
+      .requestsOf("mute")
+      .map((r) => r.body)
+      .sort((a, b) => String(a.output_id).localeCompare(String(b.output_id))),
+    [
+      { output_id: KITCHEN_OUT, how: "mute" },
+      { output_id: LIVING_OUT, how: "mute" }
+    ]
+  );
+
+  // the volume slider only changes the output of the entity
+  t.is(await remote.command(LIVING, "volume", { volume: 60 }), 200);
+  await waitFor(() => core.output(LIVING_OUT)?.volume?.value === 60);
+  await delay(50);
+  t.is(core.output(KITCHEN_OUT)?.volume?.value, 21);
+
+  // ungrouped: only the own output again
+  since = remote.events.length;
+  core.ungroupOutputs([KITCHEN_OUT]);
+  await remote.waitForState(KITCHEN, "STANDBY", { since });
+  t.is(await remote.command(KITCHEN, "volume_down"), 200);
+  await waitFor(() => core.output(KITCHEN_OUT)?.volume?.value === 20);
+  await delay(50);
+  t.is(core.output(LIVING_OUT)?.volume?.value, 60);
+});
+
+test.serial("a zone going offline becomes unavailable and recovers when it is back", async (t) => {
+  const { core, remote } = await start(t);
+  const kitchen = structuredClone(core.zone(KITCHEN)!);
+
+  let since = remote.events.length;
+  core.removeZone(KITCHEN);
+  await remote.waitForState(KITCHEN, "UNAVAILABLE", { since });
+  t.is(await remote.command(KITCHEN, "play_pause"), 503);
+  // only one event, also if other zones change
+  core.changeZone(LIVING, (zone) => (zone.state = "paused"));
+  await remote.waitForState(LIVING, "PAUSED", { since });
+  t.is(remote.entityChanges(KITCHEN, since).length, 1);
+
+  since = remote.events.length;
+  core.addZone(kitchen);
+  await remote.waitForState(KITCHEN, "STANDBY", { since });
+});
+
+test.serial("a configured zone which doesn't exist in Roon is unavailable", async (t) => {
+  const zones = defaultZones();
+  const { remote } = await start(t, { zones: [zones[0]!], configured: zones });
+
+  await remote.waitForState(LIVING, "PLAYING");
+  // no event required: the entity is unavailable from the start
+  const states = await remote.entityStates();
+  t.is(states[KITCHEN]!.state, "UNAVAILABLE");
+  t.is(states[LIVING]!.state, "PLAYING");
+  t.is(await remote.command(KITCHEN, "play_pause"), 503);
+});
+
+test.serial("losing the Roon Core makes all entities unavailable until it is back", async (t) => {
+  const { core, remote } = await start(t);
+
+  let since = remote.events.length;
+  core.dropConnections();
+  await remote.waitForState(LIVING, "UNAVAILABLE", { since });
+  await remote.waitForState(KITCHEN, "UNAVAILABLE", { since });
+
+  // the driver reconnects, subscribes again and restores the entity states
+  await remote.waitForState(LIVING, "PLAYING", { since });
+  await remote.waitForState(KITCHEN, "STANDBY", { since });
+  t.is(core.requestsOf("subscribe_zones").length, 2);
+
+  since = remote.events.length;
+  t.is(await remote.command(LIVING, "play_pause"), 200);
+  await remote.waitForState(LIVING, "PAUSED", { since });
+});
+
+test.serial("Remote standby disconnects from Roon, wake-up reconnects", async (t) => {
+  const { core, remote } = await start(t);
+
+  let since = remote.events.length;
+  remote.sendEvent("enter_standby");
+  await waitFor(() => core.connections === 0);
+  await remote.waitForState(LIVING, "UNAVAILABLE", { since });
+  await delay(100);
+  t.is(core.connections, 0, "must not reconnect during standby");
+
+  since = remote.events.length;
+  remote.sendEvent("exit_standby");
+  await remote.waitForState(LIVING, "PLAYING", { since });
+  await remote.waitForState(KITCHEN, "STANDBY", { since });
+  t.is(core.connections, 1);
+
+  // rapid standby changes, as during a short wake-up
+  for (let i = 0; i < 5; i++) {
+    remote.sendEvent("enter_standby");
+    remote.sendEvent("exit_standby");
+  }
+  remote.sendEvent("connect");
+  since = remote.events.length;
+  await waitFor(() => core.connections === 1);
+  await delay(200);
+  t.is(core.connections, 1);
+  t.is(await remote.command(LIVING, "play_pause"), 200);
+  await remote.waitForState(LIVING, "PAUSED", { since });
+});
+
+test.serial("entity states are sent again when the Remote subscribes", async (t) => {
+  const { driver, remote } = await start(t);
+
+  const second = await RemoteClient.connectAndSubscribe(driver.port, [LIVING]);
+  t.teardown(() => second.close());
+  const living = await second.waitForState(LIVING, "PLAYING");
+  t.is(living.media_title, "Heart of Gold");
+  t.is(living.volume, 40);
+  // the full attribute set, not only changes
+  t.true(Object.keys(living).length >= 12);
+  t.truthy(remote);
+});
+
+test.serial("media browsing with item keys", async (t) => {
+  const { remote } = await start(t);
+  const browse = async (mediaId?: string, mediaType?: string, paging = { page: 1, limit: 10 }) => {
+    const response = await remote.request("browse_media", {
+      entity_id: LIVING,
+      media_id: mediaId,
+      media_type: mediaType,
+      paging
+    });
+    t.is(response.code, 200);
+    t.is(response.msg, "media_browse");
+    return response.msg_data;
+  };
+  const item = (result: { media: { items: Record<string, unknown>[] } }, title: string) => {
+    const found = result.media.items.find((i) => i.title === title);
+    t.truthy(found, `item ${title}`);
+    return found as Record<string, string>;
+  };
+
+  const root = await browse();
+  // Settings is not shown
+  t.deepEqual(
+    root.media.items.map((i: Record<string, unknown>) => i.title),
+    ["Library", "Playlists", "My Live Radio", "Genres"]
+  );
+  t.is(item(root, "Library").can_browse as unknown, true);
+  t.is(item(root, "Library").can_play as unknown, false);
+
+  const library = await browse(item(root, "Library").media_id, item(root, "Library").media_type);
+  // paging: the Remote browses the same item again with another page
+  const page2 = await browse(item(library, "Albums").media_id, item(library, "Albums").media_type, {
+    page: 2,
+    limit: 2
+  });
+  t.deepEqual(
+    page2.media.items.map((i: Record<string, unknown>) => i.title),
+    ["-"]
+  );
+  t.is(page2.pagination.count, 3);
+
+  const albums = await browse(item(library, "Albums").media_id, item(library, "Albums").media_type);
+  t.is(albums.pagination.count, 3);
+  // an album without a title gets a placeholder: the browse result must stay valid
+  t.deepEqual(
+    albums.media.items.map((i: Record<string, unknown>) => i.title),
+    ["Harvest", "AC/DC Live", "-"]
+  );
+
+  // the play actions of an album are not listed
+  const harvest = await browse(item(albums, "Harvest").media_id, item(albums, "Harvest").media_type);
+  t.deepEqual(
+    harvest.media.items.map((i: Record<string, unknown>) => i.title),
+    ["Out on the Weekend", "Harvest", "Heart of Gold"]
+  );
+
+  // an item of a higher level can still be browsed
+  const radio = await browse(item(root, "My Live Radio").media_id, item(root, "My Live Radio").media_type);
+  t.is(item(radio, "BBC Radio 4").subtitle, "London");
+  // a radio station without a location has no subtitle: an empty string is not valid
+  t.false("subtitle" in item(radio, "Radio Paradise"));
+  t.is(item(radio, "Radio Paradise").can_play as unknown, true);
+  t.is(item(radio, "Radio Paradise").can_browse as unknown, false);
+
+  // the item keys of a list are no longer valid once Roon has left it
+  const response = await remote.request("browse_media", {
+    entity_id: LIVING,
+    media_id: item(harvest, "Harvest").media_id,
+    media_type: item(harvest, "Harvest").media_type,
+    paging: { page: 1, limit: 10 }
+  });
+  t.is(response.code, 400);
+});
+
+test.serial("play media with an item key and with a path", async (t) => {
+  const { core, remote } = await start(t);
+  const browse = async (mediaId?: string, stableIds = false) => {
+    const response = await remote.request("browse_media", {
+      entity_id: KITCHEN,
+      media_id: mediaId,
+      stable_ids: stableIds,
+      paging: { page: 1, limit: 10 }
+    });
+    t.is(response.code, 200);
+    return response.msg_data.media.items as Record<string, string>[];
+  };
+  const find = (items: Record<string, string>[], title: string) => items.find((i) => i.title === title)!;
+
+  // item keys
+  const root = await browse();
+  const library = await browse(find(root, "Library").media_id);
+  const albums = await browse(find(library, "Albums").media_id);
+  const album = find(albums, "Harvest");
+  let since = remote.events.length;
+  t.is(await remote.command(KITCHEN, "play_media", { media_id: album.media_id, media_type: album.media_type }), 200);
+  t.deepEqual(core.played.at(-1), {
+    zone_or_output_id: KITCHEN_OUT,
+    path: ["Library", "Albums", "Harvest", "Play Album", "Play Now"]
+  });
+  await remote.waitForState(KITCHEN, "PLAYING", { since });
+
+  // paths: stable IDs which can be stored in a button mapping
+  const pathRoot = await browse(undefined, true);
+  t.is(find(pathRoot, "Library").media_id, "Library");
+  const pathAlbums = await browse("Library/Albums", true);
+  // a slash in a title is escaped
+  t.is(find(pathAlbums, "AC/DC Live").media_id, "Library/Albums/AC\\/DC Live");
+
+  t.is(await remote.command(KITCHEN, "play_media", { media_id: "Library/Albums/AC\\/DC Live" }), 200);
+  t.deepEqual(core.played.at(-1)?.path, ["Library", "Albums", "AC/DC Live", "Play Album", "Play Now"]);
+  // the old format with quotes is still accepted
+  t.is(
+    await remote.command(KITCHEN, "play_media", { media_id: 'Library/Albums/"AC/DC Live"', action: "ADD_TO_QUEUE" }),
+    200
+  );
+  t.deepEqual(core.played.at(-1)?.path, ["Library", "Albums", "AC/DC Live", "Play Album", "Queue"]);
+  t.is(await remote.command(KITCHEN, "play_media", { media_id: "Library/Albums/Harvest", action: "PLAY_NEXT" }), 200);
+  t.deepEqual(core.played.at(-1)?.path, ["Library", "Albums", "Harvest", "Play Album", "Add Next"]);
+
+  // a live radio station is an action: browsing its key starts playback
+  since = remote.events.length;
+  t.is(await remote.command(KITCHEN, "play_media", { media_id: "My Live Radio/Radio Paradise" }), 200);
+  t.deepEqual(core.played.at(-1)?.path, ["My Live Radio", "Radio Paradise"]);
+  await remote.waitForAttributes(KITCHEN, (a) => a.media_type === "radio", { since });
+
+  t.is(await remote.command(KITCHEN, "play_media", { media_id: "Library/Albums/Nothing" }), 404);
+  t.is(await remote.command(KITCHEN, "play_media", {}), 400);
+  // an outdated item key
+  t.is(await remote.command(KITCHEN, "play_media", { media_id: "9999:0", media_type: "library" }), 400);
+});
+
+test.serial("search: all results, limited to media classes, and playing a result", async (t) => {
+  const { core, remote } = await start(t);
+  const search = async (query: string, mediaClasses?: string[]) => {
+    const response = await remote.request("search_media", {
+      entity_id: LIVING,
+      query,
+      filter: mediaClasses ? { media_classes: mediaClasses } : undefined,
+      paging: { page: 1, limit: 10 }
+    });
+    t.is(response.code, 200);
+    t.is(response.msg, "media_search");
+    return response.msg_data;
+  };
+
+  // "harvest" is an album and a track
+  const all = await search("harvest");
+  t.deepEqual(
+    all.media.map((i: Record<string, unknown>) => i.title),
+    ["Albums", "Tracks"]
+  );
+
+  const both = await search("harvest", ["track", "album"]);
+  t.deepEqual(
+    both.media.map((i: Record<string, unknown>) => [i.title, i.media_class]),
+    [
+      ["Harvest", "track"],
+      ["Harvest", "album"]
+    ]
+  );
+
+  const albums = await search("harvest", ["album"]);
+  t.is(albums.pagination.count, 1);
+  t.is(albums.media[0].title, "Harvest");
+  t.is(albums.media[0].media_class, "album");
+  t.is(albums.media[0].media_type, "search:album");
+
+  // the album is still playable after a search in another media class and a search without a filter
+  await search("heart", ["track"]);
+  await search("young");
+  t.is(
+    await remote.command(LIVING, "play_media", {
+      media_id: albums.media[0].media_id,
+      media_type: albums.media[0].media_type
+    }),
+    200
+  );
+  t.deepEqual(core.played.at(-1)?.path, ["Albums", "Harvest", "Harvest", "Play Album", "Play Now"]);
+
+  const nothing = await search("zzz");
+  t.deepEqual(nothing.media, []);
+  t.is(nothing.pagination.count, 0);
+  t.deepEqual((await search("zzz", ["artist"])).media, []);
+});
+
+test.serial("invalid requests are answered with an error and don't stop the driver", async (t) => {
+  const { remote } = await start(t);
+
+  // Not covered: a browse request with page 0 isn't answered until the request handler fix of the integration
+  // library is released (unfoldedcircle/integration-node-library#92).
+  const requests: [string, unknown][] = [
+    ["browse_media", { entity_id: LIVING, media_id: 42, paging: { page: 1, limit: 10 } }],
+    ["browse_media", { entity_id: LIVING, media_id: "9999:1", media_type: "library", paging: { page: 1, limit: 10 } }],
+    ["browse_media", { entity_id: LIVING, media_id: "No/Such/Path", stable_ids: true, paging: { page: 1, limit: 10 } }],
+    ["browse_media", { paging: { page: 1, limit: 10 } }],
+    ["search_media", { entity_id: LIVING, paging: { page: 1, limit: 10 } }],
+    ["entity_command", { entity_id: LIVING }],
+    ["entity_command", { entity_id: LIVING, cmd_id: "seek", params: { media_position: "abc" } }],
+    ["entity_command", { entity_id: LIVING, cmd_id: "play_media", params: { media_id: 5 } }],
+    ["no_such_request", {}]
+  ];
+  for (const [msg, data] of requests) {
+    let code: number | string;
+    try {
+      code = (await remote.request(msg, data, 1500)).code;
+    } catch {
+      code = "no response";
+    }
+    t.true(typeof code === "number" && code >= 400 && code < 600, `${msg} ${JSON.stringify(data)}: ${code}`);
+  }
+
+  t.is(await remote.command(LIVING, "play_pause"), 200);
+});
+
+test.serial("setup stores the zones of the Roon Core and creates the entities", async (t) => {
+  const { core, driver, remote } = await start(t, { configured: [], ready: false });
+  t.deepEqual(await remote.availableEntities(), []);
+
+  const since = remote.events.length;
+  t.is((await remote.request("setup_driver", { setup_data: {}, reconfigure: false })).code, 200);
+  const confirmation = await remote.waitForEvent(
+    (e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION",
+    { since }
+  );
+  t.truthy(confirmation.msg_data.require_user_action.confirmation);
+
+  t.is((await remote.request("set_driver_user_data", { confirm: true })).code, 200);
+  const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
+    since
+  });
+  t.is(result.msg_data.state, "OK");
+
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
+  const entities = await remote.availableEntities();
+  t.deepEqual(entities.map((e) => e.entity_id).sort(), [KITCHEN, LIVING].sort());
+
+  // the Remote subscribes to the new entities
+  const sinceSubscribe = remote.events.length;
+  await remote.request("subscribe_events", { entity_ids: [LIVING, KITCHEN] });
+  await remote.waitForState(LIVING, "PLAYING", { since: sinceSubscribe });
+  t.is(core.requestsOf("get_zones").length, 1);
+});
+
+test.serial("setup is aborted if the user doesn't confirm", async (t) => {
+  const { driver, remote } = await start(t, { configured: [], ready: false });
+
+  const since = remote.events.length;
+  await remote.request("setup_driver", { setup_data: {}, reconfigure: false });
+  await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION", {
+    since
+  });
+  await remote.request("set_driver_user_data", { confirm: false });
+  const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
+    since
+  });
+  t.is(result.msg_data.state, "ERROR");
+  t.deepEqual(driver.readConfig(), {});
+});
+
+test.serial("a failed setup keeps the existing configuration", async (t) => {
+  const { core, driver, remote } = await start(t);
+  core.onRequest("transport", "get_zones", () => "NetworkError");
+
+  const since = remote.events.length;
+  await remote.request("setup_driver", { setup_data: {}, reconfigure: true });
+  await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION", {
+    since
+  });
+  await remote.request("set_driver_user_data", { confirm: true });
+  const result = await remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type === "STOP", {
+    since
+  });
+  t.is(result.msg_data.state, "ERROR");
+
+  t.deepEqual(Object.keys(driver.readConfig()).sort(), [KITCHEN, LIVING].sort());
+  t.is((await remote.availableEntities()).length, 2);
+  t.is(await remote.command(LIVING, "play_pause"), 200);
+});
+
+/** Wait until a condition is true. */
+async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() >= end) {
+      throw new Error(`Timeout waiting for: ${condition.toString()}`);
+    }
+    await delay(5);
+  }
+}

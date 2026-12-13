@@ -8,7 +8,7 @@
     "format": "prettier --write .",
     "code-check": "prettier --check . && eslint .",
     "lint": "eslint --fix",
-    "test": "tsc && ava dist/test/**/*.js",
+    "test": "tsc && ava \"dist/test/**/*.test.js\"",
     "build": "tsc",
     "start": "npm run build && node dist/src/index.js"
   },
@@ -28,6 +28,7 @@
     "@ava/typescript": "^7.0.0",
     "@types/debug": "^4.1.12",
     "@types/node": "^22.20.7",
+    "@types/ws": "^8.18.2",
     "ava": "^8.6.0",
     "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.9",
