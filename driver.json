@@ -80,56 +80,6 @@
             }
           }
         }
-      },
-      {
-        "id": "volume_step",
-        "label": {
-          "en": "Volume step per key press (0 = automatic)",
-          "de": "Lautstärkeschritt pro Tastendruck (0 = automatisch)",
-          "fr": "Pas de volume par appui de touche (0 = automatique)",
-          "it": "Passo del volume per pressione del tasto (0 = automatico)",
-          "es": "Paso de volumen por pulsación de tecla (0 = automático)",
-          "pt": "Passo de volume por toque de tecla (0 = automático)",
-          "nl": "Volumestap per toetsdruk (0 = automatisch)",
-          "da": "Lydstyrketrin pr. tastetryk (0 = automatisk)",
-          "no": "Volumtrinn per tastetrykk (0 = automatisk)",
-          "sv": "Volymsteg per knapptryckning (0 = automatiskt)",
-          "fi": "Äänenvoimakkuuden askel näppäinpainallusta kohden (0 = automaattinen)",
-          "pl": "Krok głośności na naciśnięcie przycisku (0 = automatycznie)",
-          "hu": "Hangerőlépés gombnyomásonként (0 = automatikus)"
-        },
-        "field": {
-          "number": {
-            "value": 0,
-            "min": 0,
-            "max": 20,
-            "steps": 1,
-            "decimals": 0
-          }
-        }
-      },
-      {
-        "id": "group_volume",
-        "label": {
-          "en": "Volume up / down and mute change all outputs of a grouped zone",
-          "de": "Lauter / Leiser und Stummschaltung ändern alle Ausgänge einer gruppierten Zone",
-          "fr": "Volume +/- et sourdine agissent sur toutes les sorties d'une zone groupée",
-          "it": "Volume +/- e muto agiscono su tutte le uscite di una zona raggruppata",
-          "es": "Volumen +/- y silencio actúan sobre todas las salidas de una zona agrupada",
-          "pt": "Volume +/- e silêncio atuam em todas as saídas de uma zona agrupada",
-          "nl": "Volume +/- en dempen gelden voor alle uitgangen van een gegroepeerde zone",
-          "da": "Lydstyrke +/- og lydløs gælder for alle udgange i en grupperet zone",
-          "no": "Volum +/- og demping gjelder alle utganger i en gruppert sone",
-          "sv": "Volym +/- och ljud av gäller alla utgångar i en grupperad zon",
-          "fi": "Äänenvoimakkuus +/- ja mykistys koskevat kaikkia ryhmitetyn alueen lähtöjä",
-          "pl": "Głośność +/- i wyciszenie dotyczą wszystkich wyjść zgrupowanej strefy",
-          "hu": "A hangerő +/- és a némítás egy csoportosított zóna összes kimenetére vonatkozik"
-        },
-        "field": {
-          "checkbox": {
-            "value": false
-          }
-        }
       }
     ]
   },

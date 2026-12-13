@@ -24,8 +24,7 @@ import type {
 import { forEachSafe } from "./crash-guards.js";
 import { BrowseService } from "./roon-browse.js";
 import Config from "./config.js";
-import Settings, { parseBoolean, parseVolumeStep } from "./settings.js";
-import fs from "fs";
+import Settings, { VOLUME_STEP_AUTO } from "./settings.js";
 import {
   changedAttributes,
   convertImageToBase64,
@@ -41,52 +40,62 @@ import { entityIdsForZone, entityOutputId, findZoneOutput } from "./zone-mapping
 
 import os from "os";
 import {
+  ACTION_CORE,
+  CONFIGURATION_TITLE,
+  CORE_MESSAGE,
+  CORE_NOT_FOUND_ADDRESS_HINT,
   CORE_NOT_FOUND_MESSAGE,
   CORE_NOT_FOUND_TITLE,
+  DELETE_MESSAGE,
+  DELETE_TITLE,
   ENABLE_EXTENSION_MESSAGE,
   ENABLE_EXTENSION_TITLE,
-  type LanguageText,
   NOT_ENABLED_MESSAGE,
   NOT_ENABLED_TITLE,
-  SELECT_ZONES_LABEL,
-  SELECT_ZONES_MESSAGE,
-  SELECT_ZONES_TITLE,
-  ZONE_OFFLINE_SUFFIX
+  SELECT_ZONES_TITLE
 } from "./setup-texts.js";
+import { outputRecord, parseSelection, unboundOutputs, type ZoneCandidate, zoneCandidates } from "./zone-selection.js";
 import {
-  outputRecord,
-  parseSelection,
-  selectionFieldId,
-  unboundOutputs,
-  type ZoneCandidate,
-  zoneCandidates
-} from "./zone-selection.js";
+  type CoreAddress,
+  formatCoreAddress,
+  parseCoreAddress,
+  RoonConnection,
+  type RoonApiConnector,
+  sameCoreAddress
+} from "./roon-connection.js";
+import {
+  addressScreen,
+  ConfigurationAction,
+  configurationScreen,
+  joinTexts,
+  parseConfigurationAction,
+  parseZonesScreenSettings,
+  zonesScreen
+} from "./setup-screens.js";
 
 /** Maximum time to wait for the Roon Core pairing during setup. */
 const PAIRING_TIMEOUT_MS = 30_000;
 /** How often the user can try again in the running setup if the Roon Core isn't paired, before setup fails. */
 const MAX_PAIRING_RETRIES = 2;
 const PAIRING_POLL_INTERVAL_MS = 500;
+/**
+ * Maximum time to wait in setup for the Roon Core the driver was paired with before, e.g. if the connection is being
+ * re-established after the Remote woke up. The user is only asked to enable the extension if it doesn't come back.
+ */
+const PREVIOUS_CORE_WAIT_MS = 5_000;
 /** Maximum time to wait for the Roon get_zones response during setup. */
 const GET_ZONES_TIMEOUT_MS = 10_000;
-
-/** Setup field: number of device volume steps per volume up / down command. */
-const SETUP_VOLUME_STEP = "volume_step";
-/** Setup field: volume up / down and mute change all outputs of a grouped zone. */
-const SETUP_GROUP_VOLUME = "group_volume";
-
-/** The parts of the driver metadata (driver.json) the driver modifies. */
-type DriverInfo = uc.DriverInfo & {
-  setup_data_schema?: {
-    settings?: { id?: string; field?: { number?: { value?: number }; checkbox?: { value?: boolean } } }[];
-  };
-};
 
 /** Optional driver settings, for tests. */
 export interface RoonDriverOptions {
   /** Maximum time to wait for the Roon Core pairing during setup, in milliseconds. */
   pairingTimeoutMs?: number;
+  /** Delay before connecting again to a manually entered Core address, in milliseconds. */
+  reconnectDelayMs?: number;
 }
+
+/** The screen of the running setup the next user response belongs to. */
+type SetupStep = "none" | "configuration" | "enable" | "retry" | "address" | "zones" | "delete";
 
 export default class RoonDriver implements RoonDriverInterface {
   private driver: uc.IntegrationAPI;
@@ -98,12 +107,16 @@ export default class RoonDriver implements RoonDriverInterface {
   public roonPaired = false;
   private config: Config;
   private settings: Settings;
-  /** Driver metadata as announced to the Remote: the setup defaults are kept in sync with the stored settings. */
-  private driverInfo: DriverInfo | undefined;
-  /** Volume step entered in the running setup, stored when setup completes. */
-  private pendingVolumeStep: number | undefined;
-  /** Group volume setting of the running setup, stored when setup completes. */
-  private pendingGroupVolume: boolean | undefined;
+  /** Connection to the Roon Core: discovery or the manually entered address. */
+  private readonly connection: RoonConnection;
+  private setupStep: SetupStep = "none";
+  /** The user chose to reset zones and settings in the running setup. */
+  private setupReset = false;
+  /**
+   * Core address entered in the running setup, `null` for automatic discovery, `undefined` if not changed. It is used
+   * right away to find the Core, but only stored when the setup completes.
+   */
+  private pendingAddress: CoreAddress | null | undefined;
   private setupAborted = false;
   /** The zones offered in the running setup, and the Roon zones they were created from. */
   private pendingSelection: { candidates: ZoneCandidate[]; zones: Zone[] } | undefined;
@@ -135,8 +148,7 @@ export default class RoonDriver implements RoonDriverInterface {
     this.pairingTimeoutMs = options.pairingTimeoutMs ?? PAIRING_TIMEOUT_MS;
     this.driver = new uc.IntegrationAPI();
     this.settings = new Settings(this.driver.getConfigDirPath());
-    this.driverInfo = this.loadDriverInfo("driver.json");
-    this.driver.init(this.driverInfo ?? "driver.json", this.handleDriverSetup.bind(this));
+    this.driver.init("driver.json", this.handleDriverSetup.bind(this));
     this.config = new Config(this.driver.getConfigDirPath());
     this.initLocalZones();
     this.roon = new RoonApi({
@@ -152,42 +164,205 @@ export default class RoonDriver implements RoonDriverInterface {
     });
 
     this.roonApiStatus = new RoonApiStatus(this.roon);
+    this.connection = new RoonConnection(
+      this.roon as unknown as RoonApiConnector,
+      this.settings.coreAddress,
+      options.reconnectDelayMs
+    );
     this.setupDriverEvents();
   }
 
+  /**
+   * Setup flow.
+   *
+   * First setup: the user enables the extension in Roon (skipped if the Roon Core is already paired), then selects the
+   * zones and the settings.
+   *
+   * Reconfiguration: a configuration screen shows the connection status and offers the actions of
+   * {@link ConfigurationAction}.
+   *
+   * The configuration is only changed when the setup completes: a failed or aborted setup keeps it. Exceptions are the
+   * actions which forget the Roon pairing: the pairing can't be restored.
+   */
   private async handleDriverSetup(msg: uc.SetupDriver): Promise<uc.SetupAction> {
-    if (msg instanceof uc.DriverSetupRequest) {
-      return this.handleDriverSetupRequest(msg);
-    }
-
-    if (msg instanceof uc.UserConfirmationResponse) {
-      return this.handleDriverSetupUserConfirmation(msg);
-    }
-
-    if (msg instanceof uc.UserDataResponse) {
-      return this.handleDriverSetupZoneSelection(msg);
-    }
-
     if (msg instanceof uc.AbortDriverSetup) {
       log.info("Setup aborted: %s", msg.error);
       this.setupAborted = true;
-      this.pendingSelection = undefined;
+      this.endSetup(false);
       return msg;
     }
-    log.error("Unknown Roon integration setup message", msg);
-    return new uc.AbortDriverSetup("Unknown Roon integration setup message");
+
+    let action: uc.SetupAction;
+    try {
+      action = await this.handleSetupMessage(msg);
+    } catch (e) {
+      log.error("Setup failed: %s", e);
+      action = new uc.SetupError(uc.IntegrationSetupError.Other);
+    }
+    if (action instanceof uc.SetupError || action instanceof uc.AbortDriverSetup) {
+      this.endSetup(false);
+    }
+    return action;
   }
 
-  private handleDriverSetupRequest(msg: uc.DriverSetupRequest): uc.SetupAction {
-    // The existing configuration is kept on reconfigure: it is only replaced after the Roon zones have been retrieved
-    // successfully, so the user doesn't lose the configuration if setup fails or is aborted.
+  private async handleSetupMessage(msg: uc.SetupDriver): Promise<uc.SetupAction> {
+    if (msg instanceof uc.DriverSetupRequest) {
+      return this.startSetup(msg);
+    }
+
+    if (msg instanceof uc.UserConfirmationResponse) {
+      if (!msg.confirm) {
+        return new AbortDriverSetup("You need to confirm the setup");
+      }
+      switch (this.setupStep) {
+        case "enable":
+        case "retry":
+          return this.pairAndSelectZones();
+        case "delete":
+          return this.deleteConfiguration();
+      }
+    }
+
+    if (msg instanceof uc.UserDataResponse) {
+      switch (this.setupStep) {
+        case "configuration":
+          return this.handleConfigurationAction(msg.inputValues);
+        case "address":
+          return this.handleAddressInput(msg.inputValues, true);
+        case "retry":
+          return this.handleAddressInput(msg.inputValues, false);
+        case "zones":
+          return this.handleZoneSelection(msg.inputValues);
+      }
+    }
+
+    log.error("Unexpected setup message in setup step %s: %o", this.setupStep, msg);
+    return new uc.SetupError(uc.IntegrationSetupError.Other);
+  }
+
+  private startSetup(msg: uc.DriverSetupRequest): Promise<uc.SetupAction> | uc.SetupAction {
     log.info("Driver setup request, reconfigure: %s", msg.reconfigure);
+    this.endSetup(false);
     this.setupAborted = false;
-    this.pendingSelection = undefined;
     this.pairingRetries = 0;
-    // optional settings: missing or invalid values keep the stored setting
-    this.pendingVolumeStep = parseVolumeStep(msg.setupData?.[SETUP_VOLUME_STEP]);
-    this.pendingGroupVolume = parseBoolean(msg.setupData?.[SETUP_GROUP_VOLUME]);
+
+    const configured =
+      this.config.getZoneIds().length > 0 ||
+      this.roonPaired ||
+      !!this.connection.pairedCoreId ||
+      !!this.settings.coreAddress;
+    if (msg.reconfigure && configured) {
+      return this.showConfigurationScreen();
+    }
+    return this.selectZones();
+  }
+
+  /**
+   * Finish the running setup. If it didn't complete, the Core address entered in the setup is reverted.
+   */
+  private endSetup(completed: boolean) {
+    if (!completed && this.pendingAddress !== undefined) {
+      this.connection.setAddress(this.settings.coreAddress);
+    }
+    this.pendingAddress = undefined;
+    this.pendingSelection = undefined;
+    this.setupReset = false;
+    this.setupStep = "none";
+  }
+
+  private showConfigurationScreen(): uc.SetupAction {
+    this.setupStep = "configuration";
+    const core = this.roonPaired && this.roonCore ? this.roonCore.display_name : undefined;
+    const address = this.settings.coreAddress ? formatCoreAddress(this.settings.coreAddress) : undefined;
+    return new uc.RequestUserInput(CONFIGURATION_TITLE, configurationScreen(core, address));
+  }
+
+  private handleConfigurationAction(
+    values: Record<string, unknown> | undefined
+  ): Promise<uc.SetupAction> | uc.SetupAction {
+    const action = parseConfigurationAction(values);
+    log.info("Setup action: %s", action);
+    switch (action) {
+      case ConfigurationAction.Zones:
+        return this.selectZones();
+      case ConfigurationAction.Core:
+        return this.showAddressScreen(false);
+      case ConfigurationAction.Reset:
+        this.setupReset = true;
+        return this.selectZones();
+      case ConfigurationAction.Delete:
+        this.setupStep = "delete";
+        return new uc.RequestUserConfirmation(DELETE_TITLE, DELETE_MESSAGE);
+      default:
+        log.error("Setup failed: invalid configuration action %s", values?.action);
+        return new uc.SetupError(uc.IntegrationSetupError.Other);
+    }
+  }
+
+  /** The screen of the action to connect to another Roon Core, with the optional Core address. */
+  private showAddressScreen(invalid: boolean, entered?: string): uc.SetupAction {
+    this.setupStep = "address";
+    return new uc.RequestUserInput(
+      ACTION_CORE,
+      addressScreen(ACTION_CORE, CORE_MESSAGE, entered ?? this.currentAddressText(), invalid)
+    );
+  }
+
+  /** The Core address used in the running setup, as shown in the address field. */
+  private currentAddressText(): string {
+    const address = this.connection.address;
+    return address ? formatCoreAddress(address) : "";
+  }
+
+  /**
+   * The user entered a Core address.
+   *
+   * @param values The entered values.
+   * @param anotherCore The user wants to connect to another Roon Core: the current pairing is forgotten. Otherwise the
+   *        Core wasn't found and the user can enter its address before trying again.
+   */
+  private handleAddressInput(
+    values: Record<string, unknown> | undefined,
+    anotherCore: boolean
+  ): Promise<uc.SetupAction> | uc.SetupAction {
+    const entered = values?.address;
+    const address = parseCoreAddress(entered);
+    if (address === undefined) {
+      log.warn("Setup: invalid Roon Core address: %s", entered);
+      const text = typeof entered === "string" ? entered : "";
+      return anotherCore ? this.showAddressScreen(true, text) : this.showCoreNotFoundScreen(true, text);
+    }
+
+    if (anotherCore) {
+      this.forgetRoonCore(false);
+    }
+    if (!sameCoreAddress(address, this.connection.address)) {
+      this.pendingAddress = address;
+      this.connection.setAddress(address);
+    }
+    return anotherCore ? this.showEnableExtensionScreen() : this.pairAndSelectZones();
+  }
+
+  /**
+   * Continue with the zones screen if the Roon Core is paired, otherwise ask the user to enable the extension in Roon.
+   */
+  private async selectZones(): Promise<uc.SetupAction> {
+    if (!this.roonPaired && this.connection.pairedCoreId) {
+      // e.g. the connection is being re-established after the Remote woke up
+      await this.waitForRoonPairing(Math.min(PREVIOUS_CORE_WAIT_MS, this.pairingTimeoutMs));
+      if (this.setupAborted) {
+        return new AbortDriverSetup("Setup aborted");
+      }
+    }
+    if (this.roonPaired) {
+      log.info("Roon Core is paired, skipping the extension authorization");
+      return this.showZonesScreen();
+    }
+    return this.showEnableExtensionScreen();
+  }
+
+  private showEnableExtensionScreen(): uc.SetupAction {
+    this.setupStep = "enable";
     const img = convertImageToBase64("./assets/setupimg.png");
     if (!img) {
       log.error("Failed to convert image to base64");
@@ -196,18 +371,22 @@ export default class RoonDriver implements RoonDriverInterface {
     return new uc.RequestUserConfirmation(ENABLE_EXTENSION_TITLE, ENABLE_EXTENSION_MESSAGE, img);
   }
 
-  private async handleDriverSetupUserConfirmation(msg: uc.UserConfirmationResponse): Promise<uc.SetupAction> {
-    if (!msg.confirm) {
-      return new AbortDriverSetup("You need to confirm the setup");
-    }
-
+  /** Wait until the Roon Core is paired, then show the zones screen. */
+  private async pairAndSelectZones(): Promise<uc.SetupAction> {
     if (!(await this.waitForRoonPairing(this.pairingTimeoutMs))) {
       if (this.setupAborted) {
         return new AbortDriverSetup("Setup aborted");
       }
       return this.handlePairingTimeout();
     }
+    return this.showZonesScreen();
+  }
 
+  /**
+   * Let the user choose the zones: all configured ones, also if they are offline, and all other Roon outputs. The
+   * settings are on the same screen.
+   */
+  private async showZonesScreen(): Promise<uc.SetupAction> {
     let zones: Zone[];
     try {
       zones = await this.getRoonZones();
@@ -216,53 +395,53 @@ export default class RoonDriver implements RoonDriverInterface {
       return new uc.SetupError(uc.IntegrationSetupError.Other);
     }
 
-    // Let the user choose the zones: all configured ones, also if they are offline, and all other Roon outputs.
-    const candidates = zoneCandidates(this.configuredZones(), zones, this.settings.ignoredOutputs);
-    if (candidates.length === 0) {
-      log.info("No Roon zones found: zones are added when they become available");
-      return this.completeSetup();
+    let candidates = zoneCandidates(this.configuredZones(), zones, this.settings.ignoredOutputs);
+    if (this.setupReset) {
+      // start over: all current zones are selected. The entity IDs of known outputs are kept, so the entities on the
+      // Remote stay valid.
+      candidates = candidates.map((candidate) => ({ ...candidate, selected: candidate.online }));
     }
     this.pendingSelection = { candidates, zones };
-    const settings: { [key: string]: object | string }[] = [
-      { id: "info", label: SELECT_ZONES_LABEL, field: { label: { value: SELECT_ZONES_MESSAGE } } }
-    ];
-    for (const candidate of candidates) {
-      settings.push({
-        id: selectionFieldId(candidate.id),
-        label: candidate.online ? { en: candidate.name } : withSuffix(candidate.name, ZONE_OFFLINE_SUFFIX),
-        field: { checkbox: { value: candidate.selected } }
-      });
-    }
-    return new uc.RequestUserInput(SELECT_ZONES_TITLE, settings);
+    this.setupStep = "zones";
+    const volumeStep = this.setupReset ? VOLUME_STEP_AUTO : this.settings.volumeStep;
+    const groupVolume = this.setupReset ? false : this.settings.groupVolume;
+    return new uc.RequestUserInput(SELECT_ZONES_TITLE, zonesScreen(candidates, volumeStep, groupVolume));
   }
 
   /**
-   * The user selected the zones: store them and create the entities.
+   * The user selected the zones and settings: store them and create the entities.
    */
-  private handleDriverSetupZoneSelection(msg: uc.UserDataResponse): uc.SetupAction {
+  private handleZoneSelection(values: Record<string, unknown> | undefined): uc.SetupAction {
     const selection = this.pendingSelection;
     this.pendingSelection = undefined;
     if (!selection) {
       log.error("Setup failed: zone selection received without a pending selection");
       return new uc.SetupError(uc.IntegrationSetupError.Other);
     }
-    const selected = parseSelection(selection.candidates, msg.inputValues);
-    this.applyZoneSelection(selection.candidates, selected, selection.zones);
-    return this.completeSetup();
+    const selected = parseSelection(selection.candidates, values);
+    const ignored = this.setupReset ? new Map<string, string>() : this.settings.ignoredOutputs;
+    this.applyZoneSelection(selection.candidates, selected, selection.zones, ignored);
+
+    const options = parseZonesScreenSettings(values);
+    if (this.setupReset) {
+      options.volumeStep ??= VOLUME_STEP_AUTO;
+      options.groupVolume ??= false;
+    }
+    return this.completeSetup(options);
   }
 
-  private completeSetup(): uc.SetupAction {
-    if (this.pendingVolumeStep !== undefined) {
-      log.info("Volume step setting: %d (0 = automatic)", this.pendingVolumeStep);
-      this.settings.setVolumeStep(this.pendingVolumeStep);
-      this.pendingVolumeStep = undefined;
+  private completeSetup(options: { volumeStep?: number; groupVolume?: boolean }): uc.SetupAction {
+    const coreAddress = this.pendingAddress;
+    if (!this.settings.update({ ...options, coreAddress })) {
+      log.warn("Settings could not be saved, they are only valid until the next restart");
     }
-    if (this.pendingGroupVolume !== undefined) {
-      log.info("Group volume setting: %s", this.pendingGroupVolume);
-      this.settings.setGroupVolume(this.pendingGroupVolume);
-      this.pendingGroupVolume = undefined;
-    }
-    this.updateSetupDefaults();
+    log.info(
+      "Setup completed. Volume step: %d (0 = automatic), group volume: %s, Roon Core: %s",
+      this.settings.volumeStep,
+      this.settings.groupVolume,
+      this.settings.coreAddress ? formatCoreAddress(this.settings.coreAddress) : "automatic discovery"
+    );
+    this.endSetup(true);
     return new uc.SetupComplete();
   }
 
@@ -275,15 +454,21 @@ export default class RoonDriver implements RoonDriverInterface {
    * @param candidates The zones offered to the user.
    * @param selected The IDs of the selected candidates.
    * @param zones The Roon zones the candidates were created from.
+   * @param previouslyIgnored The outputs deselected in earlier setups, by output ID.
    */
-  private applyZoneSelection(candidates: ZoneCandidate[], selected: Set<string>, zones: Zone[]) {
+  private applyZoneSelection(
+    candidates: ZoneCandidate[],
+    selected: Set<string>,
+    zones: Zone[],
+    previouslyIgnored: ReadonlyMap<string, string>
+  ) {
     const records = candidates.filter((candidate) => selected.has(candidate.id)).map((candidate) => candidate.record);
     if (!this.config.replaceZones(records)) {
       log.warn("Zone configuration could not be saved, it is only valid until the next restart");
     }
 
     // remember the entity ID of a deselected output: it gets the same ID if it is selected again later
-    const ignored = new Map(this.settings.ignoredOutputs);
+    const ignored = new Map(previouslyIgnored);
     for (const candidate of candidates) {
       if (!candidate.outputId) {
         continue;
@@ -325,13 +510,53 @@ export default class RoonDriver implements RoonDriverInterface {
   }
 
   /**
+   * Delete zones, entities, settings and the Roon pairing. The driver keeps looking for a Roon Core, so a new setup
+   * can pair again.
+   */
+  private deleteConfiguration(): uc.SetupAction {
+    log.info("Deleting all configuration data");
+    this.forgetRoonCore(true);
+    if (!this.config.clear()) {
+      log.warn("Zone configuration could not be deleted");
+    }
+    for (const entityId of this.driver.getAvailableEntities().getIds()) {
+      this.driver.removeAvailableEntity(entityId);
+    }
+    this.discoveredOutputs.clear();
+    if (!this.settings.delete()) {
+      log.warn("Settings could not be deleted");
+    }
+    this.pendingAddress = undefined;
+    this.connection.setAddress(null);
+    this.endSetup(true);
+    return new uc.SetupComplete();
+  }
+
+  /**
+   * Forget the paired Roon Core and look for a Core again: the next Core on which the user enables the extension is
+   * paired.
+   *
+   * @param allTokens Also remove the authorization of all other Roon Cores.
+   */
+  private forgetRoonCore(allTokens: boolean) {
+    this.connection.stop();
+    // closing the connection reports the paired Core as lost, but not if the connection was already gone
+    if (this.roonCore) {
+      this.handleRoonCoreUnpaired(this.roonCore);
+    }
+    this.connection.forgetPairing(allTokens);
+    this.connection.start();
+  }
+
+  /**
    * The Roon Core isn't paired: tell the user why, and let them try again without starting over.
    *
-   * - A Roon Core answered the discovery: the extension isn't enabled in Roon yet.
-   * - No Roon Core answered: Roon Server isn't running or can't be reached, e.g. it is in another network.
+   * - A Roon Core answered: the extension isn't enabled in Roon yet.
+   * - No Roon Core answered: Roon Server isn't running or can't be reached, e.g. it is in another network. The user can
+   *   enter the address of the Core.
    */
   private handlePairingTimeout(): uc.SetupAction {
-    const coreFound = this.roonCoreDiscovered();
+    const coreFound = this.connection.coreReachable;
     log.warn(
       "Roon Core not paired within %d s: %s",
       this.pairingTimeoutMs / 1000,
@@ -344,19 +569,21 @@ export default class RoonDriver implements RoonDriverInterface {
       );
     }
     this.pairingRetries++;
-    const img = coreFound ? convertImageToBase64("./assets/setupimg.png") : null;
-    return coreFound
-      ? new uc.RequestUserConfirmation(NOT_ENABLED_TITLE, NOT_ENABLED_MESSAGE, img ?? undefined)
-      : new uc.RequestUserConfirmation(CORE_NOT_FOUND_TITLE, CORE_NOT_FOUND_MESSAGE);
+    if (!coreFound) {
+      return this.showCoreNotFoundScreen(false);
+    }
+    this.setupStep = "retry";
+    const img = convertImageToBase64("./assets/setupimg.png");
+    return new uc.RequestUserConfirmation(NOT_ENABLED_TITLE, NOT_ENABLED_MESSAGE, img ?? undefined);
   }
 
-  /**
-   * Check if a Roon Core answered the discovery: there is a connection to a Core, paired or not.
-   */
-  private roonCoreDiscovered(): boolean {
-    // connections of the Roon API discovery, by the unique ID of the Core
-    const connections = (this.roon as unknown as { _sood_conns?: Record<string, unknown> })._sood_conns;
-    return !!connections && Object.keys(connections).length > 0;
+  private showCoreNotFoundScreen(invalid: boolean, entered?: string): uc.SetupAction {
+    this.setupStep = "retry";
+    const message = joinTexts([CORE_NOT_FOUND_MESSAGE, CORE_NOT_FOUND_ADDRESS_HINT]);
+    return new uc.RequestUserInput(
+      CORE_NOT_FOUND_TITLE,
+      addressScreen(CORE_NOT_FOUND_TITLE, message, entered ?? this.currentAddressText(), invalid)
+    );
   }
 
   /**
@@ -404,7 +631,7 @@ export default class RoonDriver implements RoonDriverInterface {
   private async handleConnect() {
     this.connectionRequested = true;
     this.standby = false;
-    this.roon.start_discovery();
+    this.connection.start();
     this.roonApiStatus?.set_status("Connected", false);
     // the Remote expects an answer to its connect request, also if the state didn't change
     await this.updateDeviceState(true);
@@ -496,14 +723,13 @@ export default class RoonDriver implements RoonDriverInterface {
     this.standby = true;
     this.roonApiStatus?.set_status("Standby", false);
     // #56 force Roon disconnect
-    this.roon.stop_discovery();
-    this.roon.disconnect_all();
+    this.connection.stop();
   }
 
   private async handleExitStandby() {
     log.info("exit standby");
     // #56 force Roon reconnect
-    this.roon.start_discovery();
+    this.connection.start();
 
     this.roonApiStatus?.set_status("Connected", false);
     this.standby = false;
@@ -920,41 +1146,6 @@ export default class RoonDriver implements RoonDriverInterface {
     return this.settings.groupVolume;
   }
 
-  /**
-   * Load the driver metadata, so the setup defaults can show the stored settings.
-   *
-   * @return The driver metadata, or undefined if the file can't be read: the integration library then loads the file
-   *         itself and reports the error.
-   */
-  private loadDriverInfo(file: string): DriverInfo | undefined {
-    try {
-      this.driverInfo = JSON.parse(fs.readFileSync(file, "utf-8")) as DriverInfo;
-      this.updateSetupDefaults();
-      return this.driverInfo;
-    } catch (e) {
-      log.error("Cannot load %s: %s", file, e);
-      return undefined;
-    }
-  }
-
-  /**
-   * Show the stored settings as default values in the setup screen, e.g. when the user reconfigures the integration.
-   */
-  private updateSetupDefaults() {
-    const settings = this.driverInfo?.setup_data_schema?.settings;
-    if (!Array.isArray(settings)) {
-      return;
-    }
-    for (const setting of settings) {
-      if (setting?.id === SETUP_VOLUME_STEP && setting.field?.number) {
-        setting.field.number.value = this.settings.volumeStep;
-      }
-      if (setting?.id === SETUP_GROUP_VOLUME && setting.field?.checkbox) {
-        setting.field.checkbox.value = this.settings.groupVolume;
-      }
-    }
-  }
-
   public getZoneOrOutputId(entityId: string): string {
     return entityOutputId(this.config.getZone(entityId)) ?? entityId;
   }
@@ -988,7 +1179,7 @@ export default class RoonDriver implements RoonDriverInterface {
       provided_services: [this.roonApiStatus]
     });
     this.roonApiStatus.set_status("Disconnected", false);
-    this.roon.start_discovery();
+    this.connection.start();
   }
 }
 
@@ -1017,15 +1208,4 @@ function positionAttributes(zoneAttr: uc.EntityAttributes, now: number): uc.Enti
     [uc.MediaPlayerAttributes.MediaPosition]: zoneAttr[uc.MediaPlayerAttributes.MediaPosition] ?? 0,
     [uc.MediaPlayerAttributes.MediaPositionUpdatedAt]: new Date(now).toISOString()
   };
-}
-
-/**
- * Append a translated suffix to a name which is not translated.
- */
-function withSuffix(name: string, suffix: LanguageText): LanguageText {
-  const text: LanguageText = {};
-  for (const [language, value] of Object.entries(suffix)) {
-    text[language] = `${name} ${value}`;
-  }
-  return text;
 }

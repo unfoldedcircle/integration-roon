@@ -10,6 +10,7 @@
 import fs from "fs";
 import path from "path";
 import log from "./loggers.js";
+import { type CoreAddress, formatCoreAddress, parseCoreAddress } from "./roon-connection.js";
 
 const SETTINGS_FILENAME = "roon_settings.json";
 
@@ -65,6 +66,7 @@ export default class Settings {
   private _volumeStep = VOLUME_STEP_AUTO;
   private _groupVolume = false;
   private _ignoredOutputs = new Map<string, string>();
+  private _coreAddress: CoreAddress | null = null;
 
   constructor(configDir: string) {
     this.settingsPath = path.join(configDir, SETTINGS_FILENAME);
@@ -127,6 +129,58 @@ export default class Settings {
     return this.save();
   }
 
+  /**
+   * The manually entered Roon Core address, `null` for automatic discovery (default).
+   */
+  get coreAddress(): CoreAddress | null {
+    return this._coreAddress;
+  }
+
+  /**
+   * Set and persist several settings at once. Settings which are not given keep their value.
+   *
+   * @return true if the settings were persisted, false if writing the file failed. The values are used in both cases.
+   */
+  update(values: {
+    volumeStep?: number;
+    groupVolume?: boolean;
+    ignoredOutputs?: Iterable<[string, string]>;
+    coreAddress?: CoreAddress | null;
+  }): boolean {
+    if (values.volumeStep !== undefined) {
+      this._volumeStep = parseVolumeStep(values.volumeStep) ?? VOLUME_STEP_AUTO;
+    }
+    if (values.groupVolume !== undefined) {
+      this._groupVolume = values.groupVolume === true;
+    }
+    if (values.ignoredOutputs !== undefined) {
+      this._ignoredOutputs = new Map(values.ignoredOutputs);
+    }
+    if (values.coreAddress !== undefined) {
+      this._coreAddress = values.coreAddress ? { ...values.coreAddress } : null;
+    }
+    return this.save();
+  }
+
+  /**
+   * Delete the settings file and use the defaults.
+   *
+   * @return true if the file was deleted or didn't exist.
+   */
+  delete(): boolean {
+    this._volumeStep = VOLUME_STEP_AUTO;
+    this._groupVolume = false;
+    this._ignoredOutputs = new Map();
+    this._coreAddress = null;
+    try {
+      fs.rmSync(this.settingsPath, { force: true });
+      return true;
+    } catch (e) {
+      log.error("Failed to delete settings file %s: %s", this.settingsPath, e);
+      return false;
+    }
+  }
+
   /** A missing or invalid settings file is not an error: the defaults are used. */
   private load() {
     if (!fs.existsSync(this.settingsPath)) {
@@ -143,6 +197,12 @@ export default class Settings {
         const groupVolume = parseBoolean(values.group_volume);
         if (groupVolume !== undefined) {
           this._groupVolume = groupVolume;
+        }
+        const coreAddress = parseCoreAddress(values.core_address);
+        if (coreAddress) {
+          this._coreAddress = coreAddress;
+        } else if (coreAddress === undefined) {
+          log.warn("Ignoring invalid Roon Core address in settings file: %s", values.core_address);
         }
         const ignoredOutputs = values.ignored_outputs;
         if (ignoredOutputs && typeof ignoredOutputs === "object" && !Array.isArray(ignoredOutputs)) {
@@ -165,7 +225,8 @@ export default class Settings {
       const data = {
         volume_step: this._volumeStep,
         group_volume: this._groupVolume,
-        ignored_outputs: Object.fromEntries(this._ignoredOutputs)
+        ignored_outputs: Object.fromEntries(this._ignoredOutputs),
+        ...(this._coreAddress ? { core_address: formatCoreAddress(this._coreAddress) } : {})
       };
       fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf-8");
       fs.renameSync(tmpPath, this.settingsPath);
