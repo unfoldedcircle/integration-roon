@@ -54,7 +54,7 @@ test("formatCoreAddress: round trip, IPv6 in brackets", (t) => {
 /** A fake Roon API recording the calls. `ws_connect` returns a connection which can be opened and closed. */
 function fakeRoon(state: Record<string, unknown> = {}) {
   const calls: string[] = [];
-  const connections: { host: string; port: number; close: () => void; open: () => void }[] = [];
+  const connections: { host: string; port: number; close: () => void; open: () => void; fail: () => void }[] = [];
   let persisted: Record<string, unknown> = structuredClone(state);
   const roon: RoonApiConnector = {
     start_discovery: () => calls.push("start_discovery"),
@@ -71,8 +71,26 @@ function fakeRoon(state: Record<string, unknown> = {}) {
           onclose?.();
         }
       };
-      connections.push({ host, port, close, open: () => (ws.readyState = 1) });
-      return { transport: { close, ws } };
+      const transport: {
+        close: () => void;
+        ws: { readyState: number };
+        onopen?: () => void;
+        onerror?: (error: unknown) => void;
+      } = { close, ws, onopen: () => calls.push("library onopen"), onerror: () => calls.push("library onerror") };
+      connections.push({
+        host,
+        port,
+        close,
+        open: () => {
+          ws.readyState = 1;
+          transport.onopen?.();
+        },
+        fail: () => {
+          transport.onerror?.({ message: "connect ECONNREFUSED" });
+          close();
+        }
+      });
+      return { transport };
     },
     get_persisted_state: () => persisted,
     set_persisted_state: (s) => {
@@ -117,6 +135,54 @@ test("RoonConnection: manual address connects directly and reconnects after a co
   await new Promise((resolve) => setTimeout(resolve, 50));
   t.is(connections.length, 2);
   t.false(calls.includes("start_discovery"));
+});
+
+test("RoonConnection: an unreachable Core is retried less often, without the library's error log", async (t) => {
+  const { roon, calls, connections } = fakeRoon();
+  const connection = new RoonConnection(roon, { host: "10.0.0.5", port: 9330 }, 10);
+  connection.start();
+  const failNext = async (expected: number, waitMs: number) => {
+    connections.at(-1)!.fail();
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    t.is(connections.length, expected);
+  };
+  // the first six failed attempts are retried with the short delay
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    await failNext(attempt + 1, 30);
+  }
+  // then with the long delay: not yet after the short one
+  connections.at(-1)!.fail();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  t.is(connections.length, 7);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  t.is(connections.length, 8);
+  // the library's error handler, which logs the complete error object, is replaced
+  t.false(calls.includes("library onerror"));
+
+  // connected: the library's handler runs, and the next connection loss is retried with the short delay again
+  connections.at(-1)!.open();
+  t.true(calls.includes("library onopen"));
+  connections.at(-1)!.close();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  t.is(connections.length, 9);
+  connection.stop();
+});
+
+test("RoonConnection: a connection which isn't established in time is closed and retried", async (t) => {
+  const { roon, connections } = fakeRoon();
+  const connection = new RoonConnection(roon, { host: "10.0.0.5", port: 9331 }, 10, 30);
+  connection.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  t.is(connections.length, 1);
+  // closed after the connect timeout, retried after the reconnect delay
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  t.is(connections.length, 2);
+  // an established connection is not closed
+  connections.at(-1)!.open();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  t.is(connections.length, 2);
+  t.true(connection.coreReachable);
+  connection.stop();
 });
 
 test("RoonConnection: changing the address re-establishes a running connection", (t) => {

@@ -92,6 +92,8 @@ export interface RoonDriverOptions {
   pairingTimeoutMs?: number;
   /** Delay before connecting again to a manually entered Core address, in milliseconds. */
   reconnectDelayMs?: number;
+  /** Maximum time to establish the connection to a manually entered Core address, in milliseconds. */
+  connectTimeoutMs?: number;
 }
 
 /** The screen of the running setup the next user response belongs to. */
@@ -167,7 +169,8 @@ export default class RoonDriver implements RoonDriverInterface {
     this.connection = new RoonConnection(
       this.roon as unknown as RoonApiConnector,
       this.settings.coreAddress,
-      options.reconnectDelayMs
+      options.reconnectDelayMs,
+      options.connectTimeoutMs
     );
     this.setupDriverEvents();
   }
@@ -333,11 +336,12 @@ export default class RoonDriver implements RoonDriverInterface {
       return anotherCore ? this.showAddressScreen(true, text) : this.showCoreNotFoundScreen(true, text);
     }
 
-    if (anotherCore) {
-      this.forgetRoonCore(false);
-    }
     if (!sameCoreAddress(address, this.connection.address)) {
       this.pendingAddress = address;
+    }
+    if (anotherCore) {
+      this.forgetRoonCore(false, address);
+    } else {
       this.connection.setAddress(address);
     }
     return anotherCore ? this.showEnableExtensionScreen() : this.pairAndSelectZones();
@@ -522,7 +526,7 @@ export default class RoonDriver implements RoonDriverInterface {
    */
   private deleteConfiguration(): uc.SetupAction {
     log.info("Deleting all configuration data");
-    this.forgetRoonCore(true);
+    this.forgetRoonCore(true, null);
     if (!this.config.clear()) {
       log.warn("Zone configuration could not be deleted");
     }
@@ -534,7 +538,6 @@ export default class RoonDriver implements RoonDriverInterface {
       log.warn("Settings could not be deleted");
     }
     this.pendingAddress = undefined;
-    this.connection.setAddress(null);
     this.endSetup(true);
     return new uc.SetupComplete();
   }
@@ -544,14 +547,17 @@ export default class RoonDriver implements RoonDriverInterface {
    * paired.
    *
    * @param allTokens Also remove the authorization of all other Roon Cores.
+   * @param address The Core address to connect to afterwards, `null` for automatic discovery.
    */
-  private forgetRoonCore(allTokens: boolean) {
+  private forgetRoonCore(allTokens: boolean, address: CoreAddress | null) {
     this.connection.stop();
     // closing the connection reports the paired Core as lost, but not if the connection was already gone
     if (this.roonCore) {
       this.handleRoonCoreUnpaired(this.roonCore);
     }
     this.connection.forgetPairing(allTokens);
+    // set while stopped: a connection to the previous address would only be opened to be closed again
+    this.connection.setAddress(address);
     this.connection.start();
   }
 

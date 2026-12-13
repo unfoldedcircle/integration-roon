@@ -14,6 +14,15 @@ import log from "./loggers.js";
 export const DEFAULT_ROON_PORT = 9330;
 /** Delay before connecting again to a manually entered Core address after the connection was lost or failed. */
 export const MANUAL_RECONNECT_DELAY_MS = 5_000;
+/**
+ * Maximum time to establish the connection to a manually entered Core address. Without it, a port which accepts the
+ * connection but doesn't answer, e.g. another Roon Server port, blocks the next attempt until the OS gives up.
+ */
+export const MANUAL_CONNECT_TIMEOUT_MS = 10_000;
+/** Failed connection attempts in a row with the short delay, before the delay is increased. */
+export const MANUAL_RECONNECT_FAST_ATTEMPTS = 6;
+/** Factor of the reconnect delay after {@link MANUAL_RECONNECT_FAST_ATTEMPTS} failed attempts: 30 s by default. */
+export const MANUAL_RECONNECT_BACKOFF = 6;
 
 /** A manually entered Roon Core address. */
 export interface CoreAddress {
@@ -95,7 +104,12 @@ export function sameCoreAddress(a: CoreAddress | null | undefined, b: CoreAddres
 
 /** A connection of the Roon API to a Core. */
 interface MooConnection {
-  transport: { close(): void; ws?: { readyState?: number } };
+  transport: {
+    close(): void;
+    ws?: { readyState?: number };
+    onopen?: () => void;
+    onerror?: (error: unknown) => void;
+  };
 }
 
 /** The parts of the Roon API used here, including internals for the discovery connections and the pairing. */
@@ -121,16 +135,20 @@ export class RoonConnection {
   private running = false;
   private manualConnection: MooConnection | undefined;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Failed connection attempts to the manual address since the last successful connection. */
+  private failedAttempts = 0;
 
   /**
    * @param roon The Roon API.
    * @param address The manually entered Core address, `null` for automatic discovery.
    * @param reconnectDelayMs Delay before connecting again to a manual address.
+   * @param connectTimeoutMs Maximum time to establish the connection to a manual address.
    */
   constructor(
     private readonly roon: RoonApiConnector,
     address: CoreAddress | null,
-    private readonly reconnectDelayMs = MANUAL_RECONNECT_DELAY_MS
+    private readonly reconnectDelayMs = MANUAL_RECONNECT_DELAY_MS,
+    private readonly connectTimeoutMs = MANUAL_CONNECT_TIMEOUT_MS
   ) {
     this._address = address;
   }
@@ -151,6 +169,7 @@ export class RoonConnection {
     const wasRunning = this.running;
     this.stop();
     this._address = address;
+    this.failedAttempts = 0;
     if (wasRunning) {
       this.start();
     }
@@ -240,24 +259,71 @@ export class RoonConnection {
     if (!this.running || !address || this.manualConnection) {
       return;
     }
-    log.info("Connecting to Roon Core at %s", formatCoreAddress(address));
+    const text = formatCoreAddress(address);
+    // retries of an unreachable Core are only logged at debug level
+    if (this.failedAttempts === 0) {
+      log.info("Connecting to Roon Core at %s", text);
+    } else {
+      log.debug("Connecting to Roon Core at %s, attempt %d", text, this.failedAttempts + 1);
+    }
+    let opened = false;
+    const connectTimer: { id?: ReturnType<typeof setTimeout> } = {};
     const connection = this.roon.ws_connect({
       host: address.host,
       port: address.port,
       onclose: () => {
+        clearTimeout(connectTimer.id);
         if (this.manualConnection !== connection) {
           return;
         }
         this.manualConnection = undefined;
+        if (!opened) {
+          this.failedAttempts++;
+        }
         if (this.running && !this.reconnectTimer) {
-          log.info("Connection to Roon Core at %s closed, reconnecting", formatCoreAddress(address));
+          const delay =
+            this.failedAttempts > MANUAL_RECONNECT_FAST_ATTEMPTS
+              ? this.reconnectDelayMs * MANUAL_RECONNECT_BACKOFF
+              : this.reconnectDelayMs;
+          if (opened) {
+            log.info("Connection to Roon Core at %s closed, reconnecting", text);
+          }
           this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = undefined;
             this.connectManual();
-          }, this.reconnectDelayMs);
+          }, delay);
         }
       }
     });
+
+    // The Roon API logs every WebSocket error with the complete error object, about 50 lines. A Core which is
+    // switched off would fill the log with a failed attempt every few seconds: log one line for the first failure.
+    const transport = connection.transport;
+    const libraryOnOpen = transport.onopen;
+    transport.onopen = () => {
+      opened = true;
+      clearTimeout(connectTimer.id);
+      if (this.failedAttempts > 0) {
+        log.info("Connected to Roon Core at %s after %d failed attempts", text, this.failedAttempts);
+      }
+      this.failedAttempts = 0;
+      libraryOnOpen?.call(transport);
+    };
+    transport.onerror = (error: unknown) => {
+      const message = (error as { message?: string })?.message ?? String(error);
+      if (this.failedAttempts === 0) {
+        log.warn("Roon Core at %s not reachable: %s. Retrying.", text, message);
+      } else {
+        log.debug("Roon Core at %s not reachable: %s", text, message);
+      }
+    };
     this.manualConnection = connection;
+    connectTimer.id = setTimeout(() => {
+      if (!opened && this.manualConnection === connection) {
+        transport.onerror?.(new Error(`no answer within ${this.connectTimeoutMs / 1000} s`));
+        // reported as closed: counts as a failed attempt and schedules the next one
+        transport.close();
+      }
+    }, this.connectTimeoutMs);
   }
 }

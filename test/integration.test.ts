@@ -9,6 +9,7 @@
  */
 
 import test, { type ExecutionContext } from "ava";
+import net from "net";
 import type { Zone } from "node-roon-api";
 import { startDriver, type DriverHandle } from "./helpers/driver-harness.js";
 import { createZone, FakeRoonCore, nowPlayingRadio, nowPlayingTrack, queueItem } from "./helpers/fake-roon-core.js";
@@ -60,6 +61,7 @@ async function start(
     discoverable?: boolean;
     pairingTimeoutMs?: number;
     reconnectDelayMs?: number;
+    connectTimeoutMs?: number;
     ready?: boolean;
     settings?: Record<string, unknown>;
   } = {}
@@ -72,7 +74,11 @@ async function start(
     zones: configured,
     settings: options.settings,
     discoverable: options.discoverable,
-    driver: { pairingTimeoutMs: options.pairingTimeoutMs, reconnectDelayMs: options.reconnectDelayMs }
+    driver: {
+      pairingTimeoutMs: options.pairingTimeoutMs,
+      reconnectDelayMs: options.reconnectDelayMs,
+      connectTimeoutMs: options.connectTimeoutMs
+    }
   });
   const remote = await RemoteClient.connectAndSubscribe(driver.port);
   t.teardown(async () => {
@@ -1477,6 +1483,37 @@ test.serial("an invalid address is rejected, and an aborted setup doesn't keep t
   t.is(driver.driver["connection"].address, null);
 });
 
+test.serial("an address which accepts the connection but doesn't answer is given up and retried", async (t) => {
+  // e.g. another port of Roon Server: measured with a real Core, the WebSocket handshake never completes
+  const accepted: net.Socket[] = [];
+  const silent = net.createServer((socket) => accepted.push(socket));
+  await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  t.teardown(() => {
+    accepted.forEach((socket) => socket.destroy());
+    silent.close();
+  });
+  const silentPort = (silent.address() as net.AddressInfo).port;
+
+  const { core, driver, remote } = await start(t, {
+    configured: [],
+    discoverable: false,
+    settings: { core_address: `127.0.0.1:${silentPort}` },
+    connectTimeoutMs: 100,
+    reconnectDelayMs: 50,
+    pairingTimeoutMs: 2000,
+    ready: false
+  });
+  await waitFor(() => accepted.length >= 3);
+
+  const setup = await runSetup(remote, { address: `127.0.0.1:${core.port}` });
+  t.is(setup.result.state, "OK");
+  t.like(driver.readSettings(), { core_address: `127.0.0.1:${core.port}` });
+  // no further attempts to the old address
+  const attempts = accepted.length;
+  await delay(300);
+  t.is(accepted.length, attempts);
+});
+
 test.serial("a stored Core address is used at startup, and the connection is re-established", async (t) => {
   const second = await startSecondCore(t);
   const office = second.zones[0]!;
@@ -1563,7 +1600,8 @@ async function runSetup(
         (e.msg_data.event_type === "STOP" ||
           !!e.msg_data.require_user_action?.confirmation ||
           !!e.msg_data.require_user_action?.input),
-      { since }
+      // the driver can wait for the pairing before it answers
+      { since, timeoutMs: 10_000 }
     );
     since = remote.events.length;
     if (event.msg_data.event_type === "STOP") {
