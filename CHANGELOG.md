@@ -9,67 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 _Changes in the next release_
 
+---
+
+## 0.8.0 - 2026-12-16
+
 ### Added
 
-- Support for Roon zone grouping: a media-player entity follows its Roon output when the output is grouped with other outputs or ungrouped again, instead of becoming unavailable. Grouped entities show the playback state of the group and control the group; volume, mute and power state stay per output. Based on [#92](https://github.com/unfoldedcircle/integration-roon/pull/92).
-- Discrete `mute` and `unmute` commands, in addition to `mute_toggle`.
+- Roon zone grouping: a media-player entity follows its Roon output when it is grouped or ungrouped, instead of becoming unavailable. Grouped entities show the group's playback state and control the group ([#92](https://github.com/unfoldedcircle/integration-roon/pull/92)).
+- One entity per Roon output. The additional outputs of an already grouped zone get their own entity, existing entity IDs are kept ([#137](https://github.com/unfoldedcircle/integration-roon/pull/137)).
+- Zone selection in the setup. Only selected outputs get an entity, new Roon outputs are offered as available entities without running the setup again ([#137](https://github.com/unfoldedcircle/integration-roon/pull/137)).
+- Setup actions when running the setup again: select zones and settings, connect to another Roon Core, reset or delete the configuration. The first screen shows the connection status ([#139](https://github.com/unfoldedcircle/integration-roon/pull/139)).
+- Roon Core address in the setup for networks where the Core isn't found automatically, e.g. another subnet or VLAN ([#139](https://github.com/unfoldedcircle/integration-roon/pull/139)).
+- Play queue in the media browser with play from here ([#138](https://github.com/unfoldedcircle/integration-roon/pull/138)).
+- Search can be limited to media classes: artist, album, track, composer and playlist.
+- Discrete `mute` and `unmute` commands.
 - Simple commands for activity sequences and button mappings: `PLAY`, `PAUSE`, `ROON_RADIO_ON`, `ROON_RADIO_OFF`, `PAUSE_ALL`, `MUTE_ALL`, `UNMUTE_ALL`.
-- Search can be limited to media classes with the `media_classes` search filter: artist, album, track, composer and playlist. The supported classes are announced in the `search_media_classes` attribute.
-- Play queue in the media browser: the first entry "Queue" lists the upcoming tracks of the zone, selecting a track continues playback from there. The queue is read-only.
-- Zone selection in the setup: all outputs of the Roon Core are listed and only the selected ones get a media-player entity. An output which is not selected is not offered again until it is selected in a later setup.
-- New Roon outputs are offered as available entities without running the setup again, e.g. a new endpoint or one that was switched off during setup. They are stored when they are added on the Remote. Requires a Remote firmware supporting the `entity_available` event; otherwise they show up the next time the available entities are loaded.
-- One entity per Roon output: the additional outputs of a zone which was grouped at setup time get their own entity. New entities use the ID of their Roon output; existing entities keep their ID.
-- Setup actions when the setup is run again: select zones and settings, connect to another Roon Core, reset zones and settings (selects all zones, keeps the Roon pairing and entity IDs), and delete all configuration data. The first screen shows the connection status.
-- Roon Core address for networks where the Core isn't found automatically, e.g. another subnet or VLAN: entered when the setup reports that no Roon Core was found, or with "Connect to another Roon Core". Stored as `core_address` in `roon_settings.json`; the driver then connects directly and reconnects after a connection loss.
+- Setup options "Volume step per key press" and "Volume up / down and mute change all outputs of a grouped zone" (off by default).
 
 ### Changed
 
-- Setup skips the "enable the extension in Roon" screen if the integration is already paired with a Roon Core. If the Roon Core of an earlier pairing can't be reached, setup asks for its address instead. The volume step and group volume settings moved from the first setup screen to the zones screen.
-- Volume up / down changes the volume by one unit (1 dB or 1 on a number scale) and at least by one device step. Outputs with a finer volume step, e.g. 0.1 dB, no longer need 10 key presses for 1 dB ([feature-and-bug-tracker#769](https://github.com/unfoldedcircle/feature-and-bug-tracker/issues/769)). Outputs with a volume step of 1 or more are not affected.
-- New setup option "Volume up / down and mute change all outputs of a grouped zone", off by default. When enabled, volume up / down changes all outputs of a grouped zone, each by its own step size, and mute / unmute applies to all of them, like the volume keyboard shortcuts in the Roon apps. The volume slider and the shown volume stay per output. When disabled, volume and mute only change the output of the entity, as before.
-- New setup option "Volume step per key press": number of device volume steps per volume up / down command. The default 0 selects the step automatically.
-- Live radio stations are reported with media type `radio`, music with `music` ([#45](https://github.com/unfoldedcircle/integration-roon/issues/45)). A live stream no longer reports a media position: Roon only provides the time since playback started, which was shown without a duration. Seeking in a live stream returns a bad request error instead of a server error.
-- Faster playback and browsing of path-based media IDs in large libraries: lists are searched in pages of 1000 items and the position of a path element is remembered for the next time.
-- The media position is sent with its timestamp (`media_position_updated_at`) when playback starts or stops, another item is played or the position jumps, and every 10 seconds during playback, instead of every second. The Remote counts the position itself in between.
-- Setup tells the user why the Roon Core could not be paired: the extension is not enabled in Roon, or no Roon Core was found on the network. The user can try again up to two times without restarting the setup, then setup fails with an authorization or not-found error instead of a timeout ([#39](https://github.com/unfoldedcircle/integration-roon/issues/39)).
-- The setup screens asking to enable the extension are translated, and the "Volume step per key press" setup option is available in all languages of the integration ([#52](https://github.com/unfoldedcircle/integration-roon/issues/52)).
-- The texts shown to the user moved to one locale file per language in `src/locales`, using i18next with ICU messages as in the web configurator, so they can be translated with Crowdin. `npm run i18n:driver` copies the driver metadata texts into `driver.json`. The texts themselves are unchanged ([#52](https://github.com/unfoldedcircle/integration-roon/issues/52)).
-- The integration reports its connection state to the Remote: connected when paired with the Roon Core, connecting while looking for the Roon Core or waiting for the extension to be enabled. Before, it always reported connected.
+- Setup skips the "enable the extension in Roon" screen if already paired, and tells why pairing failed: extension not enabled or no Roon Core found. Pairing can be retried without restarting the setup ([#39](https://github.com/unfoldedcircle/integration-roon/issues/39), [#139](https://github.com/unfoldedcircle/integration-roon/pull/139)).
+- Volume up / down changes the volume by one unit, so outputs with a finer step, e.g. 0.1 dB, no longer need 10 key presses for 1 dB ([feature-and-bug-tracker#769](https://github.com/unfoldedcircle/feature-and-bug-tracker/issues/769)).
+- Live radio stations are reported as media type `radio` without a media position ([#45](https://github.com/unfoldedcircle/integration-roon/issues/45)).
+- Faster playback and browsing in large libraries, and less frequent media position updates during playback.
+- The connection state to the Roon Core is reported to the Remote.
+- Texts moved to locale files per language, translated with Crowdin ([#52](https://github.com/unfoldedcircle/integration-roon/issues/52), [#140](https://github.com/unfoldedcircle/integration-roon/pull/140)).
 
 ### Fixed
 
-- Running the setup again no longer removes zones which are offline at that moment. They stay configured and are listed as offline in the zone selection.
-- Keep the driver running on unhandled promise rejections and uncaught exceptions, and isolate errors per zone when processing Roon zone updates.
-- A failed zone retrieval during setup no longer deletes the zone configuration and crashes the driver.
-- A corrupt or empty `roon_config.json` no longer prevents the driver from starting: the file is moved to
-  `roon_config.json.corrupt` and the driver starts with an empty configuration. The configuration is written atomically.
-- Reconfiguring the integration keeps the existing configuration until the new setup completed successfully.
-  Setup waits up to 30 seconds for the Roon pairing instead of a fixed 3 seconds, and available entities of zones that no
-  longer exist are removed ([#118](https://github.com/unfoldedcircle/integration-roon/pull/118)).
-- Concurrent media browse, search and play requests no longer mix up their results or play the wrong item. Roon browse
-  operations are serialized, path-based operations use their own Roon browse session, and a Roon browse request times
-  out after 10 seconds.
-- Media browse and search requests with an invalid `media_id` return an error instead of crashing the driver.
-- Path-based media IDs (`stable_ids`) work for titles containing `/`, `"` or `\`. Special characters are now escaped
-  with a backslash; existing media IDs in the old quoted form are still accepted. Items whose media path would exceed
-  255 characters are shown but can't be browsed or played, instead of failing the whole browse page.
-- Media search: pagination reports the number of returned items and the total count, and a search without hits returns
-  an empty result instead of a playable "No Results" item.
-- Media browsing: root navigation items (Library, Playlists, Genres, ...) and display-only header items are no longer
-  marked as playable, header items are not browsable, and empty lists without items no longer fail the request.
-- Only send changed media-player attributes in one event per zone change, clear the artwork when nothing is playing, use the two-line or one-line display text if the three-line text is missing, and set configured zones that are not available in Roon to unavailable.
-- Losing a Roon Core other than the paired one no longer makes all entities unavailable.
-- Volume, mute, on and off commands use the current zone output instead of the zone data stored during setup.
-- Roon transport commands time out after 5 seconds instead of hanging when the connection to the Roon Core is broken.
-- On / off no longer report success without doing anything if no usable source control is found: playback is started or stopped instead.
-- Validate the `seek`, `repeat` and `play_media` command parameters and return a bad request error for invalid values.
-- `play_pause` uses Roon's play/pause toggle instead of the possibly outdated entity state.
-- Faster volume control: volume commands are acknowledged without waiting for Roon, changes made while a volume request is pending are sent as one request, and the volume attribute is updated right away ([#23](https://github.com/unfoldedcircle/integration-roon/issues/23)).
-- Playing a live radio station with a path-based media ID (e.g. `My Live Radio/<station>`) started playback but returned an error.
-- Update the Roon API library ([node-roon-api#8](https://github.com/unfoldedcircle/node-roon-api/pull/8)): the paired Roon Core is restored after a restart and losing another Roon Core no longer un-pairs the driver, requests on a closed connection return a network error, and discovery no longer fails on a network interface that can't join the multicast group.
-- Playing an album from a search result returned a server error.
-
----
+- Running the setup again keeps offline zones, and reconfiguring keeps the existing configuration until the new setup succeeded. Setup waits longer for the Roon pairing ([#118](https://github.com/unfoldedcircle/integration-roon/pull/118)).
+- A corrupt configuration file or a failed zone retrieval no longer prevents the driver from starting or deletes the zone configuration.
+- Driver stays running on unhandled errors, invalid `media_id` values and invalid `seek`, `repeat` and `play_media` parameters.
+- Concurrent browse, search and play requests no longer mix up results or play the wrong item.
+- Media IDs and browsing: titles containing `/`, `"` or `\`, root navigation and header items, empty lists, and playing an album from a search result or a live radio station by path.
+- Media search pagination and empty results.
+- Losing a Roon Core other than the paired one no longer makes all entities unavailable; the paired Roon Core is restored after a restart and discovery works on more network setups.
+- Roon commands no longer hang if the connection is broken, volume, mute, on and off use the current output, and on / off no longer report success without doing anything.
+- Faster volume control ([#23](https://github.com/unfoldedcircle/integration-roon/issues/23)).
+- Entity attributes are updated in one event per zone change, artwork is cleared when nothing is playing, and unavailable Roon zones are set to unavailable.
+- `play_pause` uses Roon's toggle instead of a possibly outdated entity state.
 
 ## 0.7.0 - 2026-12-08
 
