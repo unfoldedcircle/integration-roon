@@ -17,6 +17,7 @@ import { splitMediaPath } from "../src/util.js";
 
 const NO_ERROR: string | false = false;
 const INVALID_ITEM_KEY: string | false = "InvalidItemKey";
+const INVALID_LEVEL: string | false = "InvalidLevel";
 
 // --- Fake stateful Roon browse API ----------------------------------------------------------------------------------
 
@@ -45,9 +46,14 @@ const TREE: Node = list("Explore", [
   list("Genres", [list("Electronic", []), list("Pop/Rock", []), list("Jazz", [])])
 ]);
 
+/** An open list of a browse session. */
+interface Level {
+  node: Node;
+}
+
 interface Session {
-  stack: Node[];
-  keys: Map<string, Node>;
+  stack: Level[];
+  keys: Map<string, { node: Node; level: Level }>;
 }
 
 interface ExecutedAction {
@@ -58,7 +64,8 @@ interface ExecutedAction {
 
 /**
  * Minimal model of the Roon browse API: a browse session per hierarchy and `multi_session_key`, `browse` moves the
- * session cursor, `load` reads the items at the cursor. Item keys are only valid in the session that returned them.
+ * session cursor, `load` reads the items at the cursor. Item keys are only valid in the session that returned them,
+ * and only as long as the list they were loaded from is open: opening a list again invalidates its previous keys.
  *
  * Every request completes after `delayMs`, state changes are applied when the request completes. Requests for item
  * keys in `hangOn` never call back.
@@ -81,7 +88,7 @@ class FakeRoonBrowse {
     const name = `${hierarchy}|${multiSessionKey ?? ""}`;
     let session = this.sessions.get(name);
     if (!session) {
-      session = { stack: [hierarchy === "search" ? list("Search", []) : this.tree], keys: new Map() };
+      session = { stack: [{ node: hierarchy === "search" ? list("Search", []) : this.tree }], keys: new Map() };
       this.sessions.set(name, session);
     }
     return [name, session];
@@ -95,19 +102,24 @@ class FakeRoonBrowse {
     }
     setTimeout(() => {
       if (opts.pop_all) {
-        session.stack = [session.stack[0]!];
+        // a new root level: item keys of the previous one are no longer valid
+        session.stack = [{ node: session.stack[0]!.node }];
         if (opts.input !== undefined) {
-          session.stack[0] = list(
+          session.stack[0]!.node = list(
             `Search: ${opts.input}`,
             this.searchResult ? this.searchResult(opts.input) : [1, 2, 3].map((i) => playable(`${opts.input} ${i}`))
           );
         }
       } else if (opts.item_key) {
-        const node = session.keys.get(opts.item_key);
-        if (!node) {
+        const entry = session.keys.get(opts.item_key);
+        const levelIndex = entry ? session.stack.indexOf(entry.level) : -1;
+        if (!entry || levelIndex < 0) {
           cb(INVALID_ITEM_KEY, undefined as unknown as RoonApiBrowseResponse);
           return;
         }
+        const node = entry.node;
+        // selecting an item closes the lists below its own list
+        session.stack.length = levelIndex + 1;
         if (node.hint === "action") {
           this.executed.push({ session: name, zone: opts.zone_or_output_id, title: node.title });
           if (!node.returnsToRoot) {
@@ -118,13 +130,13 @@ class FakeRoonBrowse {
           session.stack = [session.stack[0]!];
           cb(NO_ERROR, {
             action: "list",
-            list: { title: session.stack[0]!.title, count: session.stack[0]!.children?.length ?? 0, level: 0 }
+            list: { title: session.stack[0]!.node.title, count: session.stack[0]!.node.children?.length ?? 0, level: 0 }
           });
           return;
         }
-        session.stack.push(node);
+        session.stack.push({ node });
       }
-      const top = session.stack[session.stack.length - 1]!;
+      const top = session.stack[session.stack.length - 1]!.node;
       cb(NO_ERROR, {
         action: "list",
         list: { title: top.title, count: top.children?.length ?? 0, level: session.stack.length - 1 }
@@ -137,12 +149,17 @@ class FakeRoonBrowse {
     this.requests.push({ type: "load", session: name });
     setTimeout(() => {
       const level = opts.level ?? session.stack.length - 1;
-      const node = session.stack[level]!;
+      const openLevel = session.stack[level];
+      if (!openLevel) {
+        cb(INVALID_LEVEL, undefined as unknown as RoonApiBrowseLoadResponse);
+        return;
+      }
+      const node = openLevel.node;
       const offset = opts.offset ?? 0;
       const count = opts.count ?? 100;
       const items: Item[] = (node.children ?? []).slice(offset, offset + count).map((child) => {
         const key = `${++this.keyCounter}`;
-        session.keys.set(key, child);
+        session.keys.set(key, { node: child, level: openLevel });
         return { title: child.title, item_key: key, hint: child.hint };
       });
       cb(NO_ERROR, {
@@ -257,6 +274,103 @@ test("RoonMediaPlayer.browse: parallel requests each get their own children", as
       CHILDREN[rootItems[i]!.title]
     );
   });
+});
+
+// --- Paging: items of all loaded pages must stay usable ---
+
+const ARTISTS = Array.from({ length: 62 }, (_, i) => `Artist ${i + 1}`);
+const PAGED_TREE: Node = list("Explore", [
+  list("Library", [
+    list(
+      "Artists",
+      ARTISTS.map((name) => list(name, [playable(`Album of ${name}`)]))
+    ),
+    list(
+      "Albums",
+      ARTISTS.map((name) => playable(`Album of ${name}`))
+    )
+  ])
+]);
+
+/** Browse like the media browser of the Remote: 20 items per page. */
+const browsePage = async (player: RoonMediaPlayer, mediaId: string | undefined, page = 1) => {
+  const result = await player.browse({ media_id: mediaId, stable_ids: false, paging: new uc.Paging(page, 20) });
+  if (!(result instanceof uc.BrowseResult)) {
+    throw new Error(`Browse failed with status ${result}`);
+  }
+  return result.media!;
+};
+const childId = (media: uc.BrowseMediaItem, title: string) => media.items!.find((i) => i.title === title)!.media_id;
+const titlesOf = (media: uc.BrowseMediaItem) => media.items!.map((i) => i.title);
+
+async function openLibraryList(title: "Artists" | "Albums") {
+  const fake = new FakeRoonBrowse(1, PAGED_TREE);
+  const service = createService(fake);
+  const player = createPlayer(service);
+  const library = await browsePage(player, childId(await browsePage(player, undefined), "Library"));
+  return { fake, service, player, library, listId: childId(library, title) };
+}
+
+test("paging: items of a previous page can be browsed after loading the next page", async (t) => {
+  const { player, listId } = await openLibraryList("Artists");
+  const pages = [];
+  for (const page of [1, 2, 3, 4]) {
+    pages.push(await browsePage(player, listId, page));
+  }
+  t.deepEqual(pages.flatMap(titlesOf), ARTISTS);
+
+  for (const [page, artist] of [
+    [1, "Artist 38"],
+    [0, "Artist 1"],
+    [3, "Artist 62"]
+  ] as const) {
+    t.deepEqual(titlesOf(await browsePage(player, childId(pages[page]!, artist))), [`Album of ${artist}`]);
+  }
+});
+
+test("paging: an item of a previous page can be played after loading the next page", async (t) => {
+  const { fake, service, player, listId } = await openLibraryList("Albums");
+  const page1 = await browsePage(player, listId, 1);
+  await browsePage(player, listId, 2);
+
+  t.is(await service.playItemById("zone-1", childId(page1, "Album of Artist 5")!), uc.StatusCodes.Ok);
+  t.is(fake.executed.length, 1);
+
+  // and the list can be continued after playing
+  t.deepEqual(
+    titlesOf(await browsePage(player, listId, 3)),
+    ARTISTS.slice(40, 60).map((a) => `Album of ${a}`)
+  );
+});
+
+test("paging: the next page can be loaded after returning from an item", async (t) => {
+  const { player, listId } = await openLibraryList("Artists");
+  const page1 = await browsePage(player, listId, 1);
+  await browsePage(player, childId(page1, "Artist 3"));
+
+  const page2 = await browsePage(player, listId, 2);
+  t.deepEqual(titlesOf(page2), ARTISTS.slice(20, 40));
+  t.deepEqual(titlesOf(await browsePage(player, childId(page1, "Artist 4"))), ["Album of Artist 4"]);
+  t.deepEqual(titlesOf(await browsePage(player, childId(page2, "Artist 25"))), ["Album of Artist 25"]);
+});
+
+test("paging: a list which is no longer open is opened again", async (t) => {
+  const { player, library, listId } = await openLibraryList("Artists");
+  await browsePage(player, listId, 1);
+  // another list takes the place of the artists
+  await browsePage(player, childId(library, "Albums"), 1);
+  t.deepEqual(titlesOf(await browsePage(player, listId, 2)), ARTISTS.slice(20, 40));
+});
+
+test("paging: the first page always opens the list again to show its current content", async (t) => {
+  const { fake, player, listId } = await openLibraryList("Artists");
+  await browsePage(player, listId, 1);
+  const before = fake.requests.length;
+  await browsePage(player, listId, 1);
+  t.deepEqual(
+    fake.requests.slice(before).map((r) => r.type),
+    ["browse", "load"]
+  );
 });
 
 test("path operations use a dedicated session and keep the default session intact", async (t) => {

@@ -41,6 +41,13 @@ export interface BrowseAndLoadResult {
   items: Item[];
 }
 
+/** A list which is open in a Roon browse session. */
+interface OpenList {
+  /** Item key the list was opened with. Undefined for the root list. */
+  itemKey: string | undefined;
+  list: List;
+}
+
 /**
  * Wrap a callback based Roon request in a promise that is rejected if the callback is not called in time.
  *
@@ -76,6 +83,8 @@ export class BrowseService {
   private queue: Promise<unknown> = Promise.resolve();
   /** Position of path elements in their list, as found by the last path resolution. Key: hierarchy and path. */
   private readonly pathIndexCache = new Map<string, number>();
+  /** Open lists of each Roon browse session, indexed by their level. Key: hierarchy and multi session key. */
+  private readonly openLists = new Map<string, (OpenList | undefined)[]>();
 
   constructor(
     private browseApi: RoonApiBrowse,
@@ -99,8 +108,19 @@ export class BrowseService {
   /**
    * Single Roon browse request. Not serialized: only use within an exclusive operation.
    */
-  private browse(opts: RoonApiBrowseOptions): Promise<RoonApiBrowseResponse> {
-    return roonRequest((cb) => this.browseApi.browse(opts, cb), this.requestTimeoutMs);
+  private async browse(opts: RoonApiBrowseOptions): Promise<RoonApiBrowseResponse> {
+    const response = await roonRequest<RoonApiBrowseResponse>(
+      (cb) => this.browseApi.browse(opts, cb),
+      this.requestTimeoutMs
+    );
+    if (response?.action === "list" && response.list) {
+      const session = sessionId(opts);
+      // the lists below the new one have been closed by Roon
+      const lists = (this.openLists.get(session) ?? []).slice(0, response.list.level);
+      lists[response.list.level] = { itemKey: opts.item_key, list: response.list };
+      this.openLists.set(session, lists);
+    }
+    return response;
   }
 
   /**
@@ -113,13 +133,55 @@ export class BrowseService {
   /**
    * Browse to a list in the default session and load a page of its items.
    *
+   * The first page opens the list. Further pages are loaded from the open list: Roon creates new item keys every time
+   * a list is opened, and the keys of the pages which were already returned would no longer be valid.
+   *
    * @param opts Roon browse options, e.g. an `item_key` or `pop_all` to go to the root.
    * @param offset Offset of the first item to load, 0-based.
    * @param count Number of items to load.
    * @throws Error if Roon returns an error, the request times out or the browse operation doesn't return a list.
    */
   browseAndLoad(opts: RoonApiBrowseOptions, offset: number, count: number): Promise<BrowseAndLoadResult> {
-    return this.exclusive(() => this.browseAndLoadInternal(opts, offset, count));
+    return this.exclusive(
+      async () =>
+        (offset > 0 ? await this.loadFromOpenList(opts, offset, count) : undefined) ??
+        (await this.browseAndLoadInternal(opts, offset, count))
+    );
+  }
+
+  /**
+   * Load a page of a list which is still open in the browse session, without opening it again.
+   *
+   * @returns The list and items, or undefined if the list is not open anymore and must be opened again.
+   */
+  private async loadFromOpenList(
+    opts: RoonApiBrowseOptions,
+    offset: number,
+    count: number
+  ): Promise<BrowseAndLoadResult | undefined> {
+    const open = this.openLists.get(sessionId(opts))?.find((entry) => entry && entry.itemKey === opts.item_key);
+    if (!open) {
+      return undefined;
+    }
+    const { level, title, count: total } = open.list;
+    try {
+      const result = await this.load({
+        hierarchy: opts.hierarchy,
+        multi_session_key: opts.multi_session_key,
+        level,
+        offset,
+        count
+      });
+      // Roon can close a list on its own, e.g. after an action: make sure that it's still the same one
+      if (result.list?.level === level && result.list.title === title && result.list.count === total) {
+        log.debug("Browse result detail from open list: %j", result);
+        return { list: result.list, items: result.items ?? [] };
+      }
+      log.debug("List '%s' has changed, opening it again", title);
+    } catch (e: unknown) {
+      log.debug("List '%s' can't be continued, opening it again: %s", title, e);
+    }
+    return undefined;
   }
 
   /**
@@ -834,6 +896,11 @@ export class BrowseService {
 
     return { list, items };
   }
+}
+
+/** Identifier of the Roon browse session used by a request. */
+function sessionId(opts: RoonApiBrowseOptions): string {
+  return `${opts.hierarchy}|${opts.multi_session_key ?? ""}`;
 }
 
 /** True if the item has an item key and a hint that allows browsing into it or playing it. */
