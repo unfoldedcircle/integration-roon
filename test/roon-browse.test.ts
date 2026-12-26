@@ -1087,6 +1087,97 @@ const search = async (player: RoonMediaPlayer, mediaClasses: string[] | undefine
     paging: new uc.Paging(page, limit)
   })) as uc.SearchResult;
 
+/** A search result with 45 albums, 25 tracks, and 45 more entries at the top level. */
+function createLongSearch() {
+  const fake = new FakeRoonBrowse(0);
+  const items = (title: string, count: number) =>
+    Array.from({ length: count }, (_, i) => playable(`${title} ${i + 1}`));
+  fake.searchResult = (query) => [
+    list("Albums", items(`${query} album`, 45)),
+    list("Tracks", items(`${query} track`, 25)),
+    ...items(`${query} top`, 45)
+  ];
+  const player = createPlayer(createService(fake));
+  const open = async (item: uc.BrowseMediaItem) => {
+    const result = await player.browse({
+      media_id: item.media_id,
+      media_type: item.media_type,
+      paging: new uc.Paging(1, 20)
+    });
+    return result instanceof uc.BrowseResult ? result.media?.title : result;
+  };
+  const requests = async (action: () => Promise<unknown>) => {
+    const before = fake.requests.length;
+    await action();
+    return fake.requests.slice(before).map((r) => r.type);
+  };
+  return { fake, player, open, requests };
+}
+
+for (const [name, mediaClasses, prefix] of [
+  ["limited to a media class", ["album"], "love album"],
+  ["without a media class", undefined, "love top"]
+] as const) {
+  test(`search paging ${name}: items of all pages stay usable`, async (t) => {
+    const { player, open, requests } = createLongSearch();
+    const page1 = await search(player, mediaClasses && [...mediaClasses], 1, 20);
+    let page2: uc.SearchResult | undefined;
+    t.deepEqual(await requests(async () => (page2 = await search(player, mediaClasses && [...mediaClasses], 2, 20))), [
+      "load"
+    ]);
+    t.is(page2!.pagination.count, page1.pagination.count);
+    const first = page1.media.at(-1)!;
+    const second = page2!.media.at(-1)!;
+    t.true(first.title.startsWith(prefix));
+    t.not(first.title, second.title);
+    t.is(await open(first), first.title);
+    t.is(await open(second), second.title);
+
+    // and the search can be continued after opening an item
+    const page3 = await search(player, mediaClasses && [...mediaClasses], 3, 20);
+    t.is(await open(page1.media.at(-2)!), page1.media.at(-2)!.title);
+    t.is(await open(page3.media.at(-1)!), page3.media.at(-1)!.title);
+  });
+}
+
+test("search paging with several media classes: items of all pages stay usable", async (t) => {
+  const { player, open } = createLongSearch();
+  const pages = [];
+  for (const page of [1, 2, 3, 4]) {
+    pages.push(await search(player, ["album", "track"], page, 20));
+  }
+  const all = pages.flatMap((p) => p.media);
+  t.is(all.length, 70);
+  t.is(new Set(all.map((i) => i.title)).size, 70);
+  t.true(pages.every((p) => p.pagination.count === 70));
+  for (const index of [0, 25, 44, 45, 59, 69]) {
+    t.is(await open(all[index]!), all[index]!.title);
+  }
+});
+
+test("search paging: another query, and a first page, search again", async (t) => {
+  const { player, requests } = createLongSearch();
+  const query = (text: string, page: number) =>
+    player.search({
+      query: text,
+      filter: { media_classes: ["album"] },
+      paging: new uc.Paging(page, 20)
+    }) as Promise<uc.SearchResult>;
+  await query("love", 1);
+  const other = await query("blue", 2);
+  t.is(other.media[0]?.title, "blue album 21");
+  t.deepEqual(await requests(() => query("blue", 1)), ["browse", "load", "browse", "load"]);
+});
+
+test("search paging: a lost browse session is searched again", async (t) => {
+  const { fake, player, open } = createLongSearch();
+  await search(player, ["album"], 1, 20);
+  fake.sessions.clear();
+  const page2 = await search(player, ["album"], 2, 20);
+  t.is(page2.media[0]?.title, "love album 21");
+  t.is(await open(page2.media[0]!), "love album 21");
+});
+
 test("parseSearchMediaType: search items carry the media class of the search in the media type", (t) => {
   t.deepEqual(parseSearchMediaType("search"), { mediaType: "search", mediaClass: undefined });
   t.deepEqual(parseSearchMediaType(searchMediaType("album")), {

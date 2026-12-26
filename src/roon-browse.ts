@@ -53,6 +53,8 @@ export interface BrowseAndLoadResult {
 interface OpenList {
   /** Item key the list was opened with. Undefined for the root list. */
   itemKey: string | undefined;
+  /** Search string of the root list of a search. */
+  input?: string;
   list: List;
 }
 
@@ -158,7 +160,7 @@ export class BrowseService {
       // An executed action returns to a list which is still open: it keeps the item key it was opened with. An item can
       // only open a list below the root, so the root list returned for an item is also the result of an action.
       if (!isAction && !(opts.item_key && level === 0)) {
-        lists[level] = { itemKey: opts.item_key, list: response.list };
+        lists[level] = { itemKey: opts.item_key, input: opts.input, list: response.list };
       }
       this.state.openLists.set(session, lists);
     }
@@ -292,10 +294,50 @@ export class BrowseService {
     count: number
   ): Promise<BrowseAndLoadResult | undefined> {
     const open = this.state.openLists.get(sessionId(opts))?.find((entry) => entry && entry.itemKey === opts.item_key);
-    if (!open) {
+    return open ? this.loadPage(opts, open, offset, count) : undefined;
+  }
+
+  /**
+   * Load a page of a search result which is still open in the browse session, without searching again.
+   *
+   * Searching again creates new item keys, also for the same search string: the keys of the pages which were already
+   * returned would no longer be valid.
+   *
+   * @param opts The browse session of the search.
+   * @param query The search string.
+   * @param category Title of the search category, or undefined for the top level of the search result.
+   * @returns The list and items, or undefined if the search result is not open anymore.
+   */
+  private async loadFromOpenSearch(
+    opts: RoonApiBrowseOptions,
+    query: string,
+    category: string | undefined,
+    offset: number,
+    count: number
+  ): Promise<BrowseAndLoadResult | undefined> {
+    const lists = this.state.openLists.get(sessionId(opts));
+    const open = category === undefined ? lists?.[0] : lists?.[1];
+    if (!open || lists?.[0]?.input !== query || (category !== undefined && open.list.title !== category)) {
       return undefined;
     }
+    return this.loadPage(opts, open, offset, count);
+  }
+
+  /**
+   * Load a page of an open list.
+   *
+   * @returns The list and items, or undefined if the list is not open anymore or has changed.
+   */
+  private async loadPage(
+    opts: RoonApiBrowseOptions,
+    open: OpenList,
+    offset: number,
+    count: number
+  ): Promise<BrowseAndLoadResult | undefined> {
     const { level, title, count: total } = open.list;
+    if (count <= 0 || offset >= total) {
+      return { list: open.list, items: [] };
+    }
     try {
       const result = await this.load({
         hierarchy: opts.hierarchy,
@@ -953,6 +995,13 @@ export class BrowseService {
       return empty;
     }
     log.info(`Hierarchy search: ${query} (${categoryTitle})`);
+    if (offset > 0) {
+      const session = { hierarchy, multi_session_key: multiSessionKey } as const;
+      const page = await this.loadFromOpenSearch(session, query, categoryTitle, offset, count);
+      if (page) {
+        return page;
+      }
+    }
 
     const response = await this.browse({
       hierarchy,
@@ -1001,6 +1050,13 @@ export class BrowseService {
   ): Promise<BrowseAndLoadResult | StatusCodes> {
     const hierarchy = "search";
     log.info(`Hierarchy search: ${query}`);
+    if (offset > 0) {
+      const session = { hierarchy, multi_session_key: multiSessionKey } as const;
+      const page = await this.loadFromOpenSearch(session, query, undefined, offset, count);
+      if (page) {
+        return page;
+      }
+    }
     // Start a fresh search session
     const response = await this.browse({
       hierarchy,
