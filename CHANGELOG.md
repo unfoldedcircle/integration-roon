@@ -17,6 +17,7 @@ _Changes in the next release_
 - Media browsing: items of already loaded pages stay usable after a reconnect to the Roon Core, e.g. after standby ([#151](https://github.com/unfoldedcircle/integration-roon/issues/151)).
 - Media browsing: playing an item which was loaded before a restart of the Roon Core returned success without playing anything ([#151](https://github.com/unfoldedcircle/integration-roon/issues/151)).
 - Media browsing: browsing or searching with one media-player entity no longer closes the lists shown for another entity ([#152](https://github.com/unfoldedcircle/integration-roon/issues/152)).
+- Media search: items of the first page stay usable after loading the next page of the search result ([#153](https://github.com/unfoldedcircle/integration-roon/issues/153)).
 
 ---
 
