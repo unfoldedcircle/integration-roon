@@ -12,7 +12,7 @@ import type { RoonImageOptions } from "node-roon-api-image";
 import { StatusCodes } from "@unfoldedcircle/integration-api";
 import log from "./loggers.js";
 import { mapRoonErrorToStatusCode } from "./util.js";
-import { SEARCH_CATEGORIES, searchSessionKey } from "./search-categories.js";
+import { SEARCH_CATEGORIES } from "./search-categories.js";
 
 const PAGE_SIZE = 100;
 /**
@@ -29,11 +29,19 @@ export const BROWSE_REQUEST_TIMEOUT_MS = 10_000;
 /**
  * Roon browse session used for path-based operations.
  *
- * Path resolution always starts with `pop_all`. Running it in its own session keeps the browse position and the
- * item keys of the interactive (default) session intact. Item keys are only valid in the session that returned them,
- * so key-based operations must stay in the default session.
+ * Path resolution always starts with `pop_all`. Running it in its own session keeps the browse position and the item
+ * keys of the interactive sessions intact, see `browseSessionKey`. Item keys are only valid in the session that
+ * returned them, so key-based operations must stay in the session of the entity.
  */
 export const PATH_SESSION_KEY = "uc-path";
+
+/** Options of a search. */
+export interface SearchSessionOptions {
+  /** Zone or output ID to refine the search. */
+  zoneId?: string;
+  /** Roon browse session. The same session must be used to browse or play the returned items. */
+  multiSessionKey?: string;
+}
 
 /** Result of a browse operation followed by loading the items of the resulting list. */
 export interface BrowseAndLoadResult {
@@ -199,7 +207,7 @@ export class BrowseService {
   }
 
   /**
-   * Browse to a list in the default session and load a page of its items.
+   * Browse to a list and load a page of its items.
    *
    * The first page opens the list. Further pages are loaded from the open list: Roon creates new item keys every time
    * a list is opened, and the keys of the pages which were already returned would no longer be valid.
@@ -553,6 +561,7 @@ export class BrowseService {
    * @param zoneId The zone ID to play the media in.
    * @param {string} mediaId - The unique identifier of the media item to play.
    * @param {RoonApiBrowseHierarchy} hierarchy - Optional hierarchy key if the item wasn't retrieved from a browse operation. Defaults to "browse".
+   * @param multiSessionKey The browse session the item was returned from.
    * @return {Promise<StatusCodes>} The status of the playback operation.
    * - `StatusCodes.Ok` if playback is successfully initiated.
    * - `StatusCodes.BadRequest` if the requested ID is unsupported or invalid.
@@ -566,8 +575,7 @@ export class BrowseService {
     hierarchy: RoonApiBrowseHierarchy = "browse",
     multiSessionKey?: string
   ): Promise<StatusCodes> {
-    // Item keys are only valid in the session they were returned from: the default session, unless the item comes
-    // from a search limited to a media class, see `searchCategory`.
+    // Item keys are only valid in the session they were returned from
     return this.exclusive(() => this.playItemByIdInternal(zoneId, mediaId, hierarchy, multiSessionKey));
   }
 
@@ -896,7 +904,6 @@ export class BrowseService {
    * @param {number} offset - The offset for pagination purposes, specifying the starting index of results. 0-based.
    * @param {number} count - The number of items to retrieve for each search.
    * @param {Object} options - Additional options to customize the search behavior.
-   * @param {string} [options.zoneId] - Optional zone or output ID to refine the search.
    * @return A promise that resolves to the search result list header and the requested page of result items, or a
    *         status code indicating an error.
    */
@@ -904,25 +911,21 @@ export class BrowseService {
     query: string,
     offset: number,
     count: number,
-    options: {
-      zoneId?: string;
-    } = {}
+    options: SearchSessionOptions = {}
   ): Promise<BrowseAndLoadResult | StatusCodes> {
-    // Search result item keys are used later by playItemById and browseAndLoad in the default session:
-    // don't use a multi_session_key here.
-    return this.exclusive(() => this.fullTextSearchInternal(query, offset, count, options.zoneId));
+    return this.exclusive(() => this.fullTextSearchInternal(query, offset, count, options));
   }
 
   /**
    * Search and return the results of one category, e.g. all albums matching the query.
    *
-   * Runs in the session of the media class: use {@link searchSessionKey} to browse or play the returned items.
+   * Several classes can only be used at the same time if each search has its own browse session.
    *
    * @param query The search string.
    * @param mediaClass The media class, one of {@link SEARCH_CATEGORIES}.
    * @param offset Offset of the first item to load within the category, 0-based.
    * @param count Number of items to load. With 0 only the number of results is determined.
-   * @param zoneId Optional zone or output ID.
+   * @param options Zone and browse session.
    * @return The category list with the total number of results in `list.count`, and the loaded items. An unknown media
    *         class or a search without results in the category returns an empty list.
    */
@@ -931,9 +934,9 @@ export class BrowseService {
     mediaClass: string,
     offset: number,
     count: number,
-    zoneId?: string
+    options: SearchSessionOptions = {}
   ): Promise<BrowseAndLoadResult | StatusCodes> {
-    return this.exclusive(() => this.searchCategoryInternal(query, mediaClass, offset, count, zoneId));
+    return this.exclusive(() => this.searchCategoryInternal(query, mediaClass, offset, count, options));
   }
 
   private async searchCategoryInternal(
@@ -941,10 +944,9 @@ export class BrowseService {
     mediaClass: string,
     offset: number,
     count: number,
-    zoneId: string | undefined
+    { zoneId, multiSessionKey }: SearchSessionOptions
   ): Promise<BrowseAndLoadResult | StatusCodes> {
     const hierarchy = "search";
-    const multiSessionKey = searchSessionKey(mediaClass);
     const categoryTitle = SEARCH_CATEGORIES[mediaClass];
     const empty: BrowseAndLoadResult = { list: { title: categoryTitle ?? "", count: 0, level: 1 }, items: [] };
     if (!categoryTitle) {
@@ -995,13 +997,14 @@ export class BrowseService {
     query: string,
     offset: number,
     count: number,
-    zoneId: string | undefined
+    { zoneId, multiSessionKey }: SearchSessionOptions
   ): Promise<BrowseAndLoadResult | StatusCodes> {
     const hierarchy = "search";
     log.info(`Hierarchy search: ${query}`);
     // Start a fresh search session
     const response = await this.browse({
       hierarchy,
+      multi_session_key: multiSessionKey,
       zone_or_output_id: zoneId,
       pop_all: true,
       input: query
@@ -1017,6 +1020,7 @@ export class BrowseService {
     // Load top‑level search results
     const loadResponse = await this.load({
       hierarchy,
+      multi_session_key: multiSessionKey,
       level: 0,
       offset,
       count
