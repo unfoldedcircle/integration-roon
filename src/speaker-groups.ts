@@ -30,6 +30,11 @@ const PLAYBACK_PAUSED_MS = 2500;
 const PLAYBACK_POLL_INTERVAL_MS = 50;
 /** Maximum time to wait until a zone which isn't playing has its state back after a change. Recorded: up to 1.6 s. */
 const RESTORE_TIMEOUT_MS = 3000;
+/**
+ * Maximum time to wait after a change until the other changed zones have their state back. Recorded: up to 0.6 s after
+ * the zone the change was requested for. A zone can also lose its queue.
+ */
+const OTHER_ZONES_TIMEOUT_MS = 2000;
 /** Maximum time a playback command waits for a running change. */
 const PLAYBACK_COMMAND_WAIT_MS = 3000;
 
@@ -88,19 +93,21 @@ class CommandError extends Error {
 
 /** A running group change or transfer. */
 interface GroupChange {
-  /** The outputs whose zones are changed. */
-  readonly outputs: Set<string>;
+  /** The outputs whose zones are changed, with the playback of the zone before the change. */
+  readonly outputs: Map<string, Playback>;
   /** Several Roon requests are required: the current groups are only an intermediate state. */
   intermediate: boolean;
   /** The playback may be started again if Roon leaves it paused. False after a playback command of the user. */
   resume: boolean;
   /** Reports that Roon accepted the first request. */
   readonly accepted: () => void;
-  /** Resolves when the change is finished, also if it failed. */
-  readonly finished: Promise<void>;
 }
 
-/** Playback of a zone before a change. Roon restores it after a short interruption. */
+/**
+ * Playback of a zone before a change. Roon restores it after a short interruption.
+ *
+ * `paused` is also a stopped zone with an item in its queue, `none` is a zone with an empty queue.
+ */
 type Playback = "playing" | "paused" | "none";
 
 /**
@@ -165,7 +172,12 @@ function isPlaying(zone: Zone | undefined): boolean {
 }
 
 function playbackOf(zone: Zone): Playback {
-  return isPlaying(zone) ? "playing" : zone.state === "paused" ? "paused" : "none";
+  return isPlaying(zone) ? "playing" : zone.state === "paused" || zone.now_playing ? "paused" : "none";
+}
+
+/** Roon reports a zone as stopped and without the item of its queue while its group is changed. */
+function isInterrupted(zone: Zone | undefined): boolean {
+  return (zone?.state ?? "stopped") === "stopped" && !zone?.now_playing;
 }
 
 function outputIds(zone: Zone): string[] {
@@ -182,6 +194,8 @@ export class SpeakerGroups {
   private queue: Promise<unknown> = Promise.resolve();
   /** The running change. */
   private change: GroupChange | undefined;
+  /** Outputs of finished changes whose zone might not have its state back yet, with the time to wait for it. */
+  private readonly restoring = new Map<string, number>();
   /** Result of the last group volume command by output ID. */
   private readonly groupLevels = new Map<string, GroupLevel>();
 
@@ -273,17 +287,33 @@ export class SpeakerGroups {
    * Roon stops the zone for a moment after every group change, and then restores the previous state. It acknowledges a
    * playback command during this time, but mostly ignores it.
    *
-   * @return Resolves when the change is finished, at the latest after {@link PLAYBACK_COMMAND_WAIT_MS}. Undefined if the
-   *   zone isn't being changed.
+   * @return Resolves when the zone has its state back, at the latest after {@link PLAYBACK_COMMAND_WAIT_MS}. Undefined
+   *   if the zone isn't being changed.
    */
   waitForChange(outputId: string | undefined): Promise<void> | undefined {
-    const change = this.change;
-    if (!change || !outputId || !change.outputs.has(outputId)) {
-      return undefined;
+    return outputId && this.isChanging(outputId) ? this.waitUntilChanged(outputId) : undefined;
+  }
+
+  private async waitUntilChanged(outputId: string) {
+    const deadline = Date.now() + PLAYBACK_COMMAND_WAIT_MS;
+    while (this.isChanging(outputId) && Date.now() < deadline) {
+      await delay(PLAYBACK_POLL_INTERVAL_MS);
     }
-    return Promise.race([change.finished, delay(PLAYBACK_COMMAND_WAIT_MS)]).then(() => {
-      change.resume = false;
-    });
+    if (this.change?.outputs.has(outputId)) {
+      this.change.resume = false;
+    }
+  }
+
+  /** The zone of an output is part of the running change, or doesn't have its state back after the last one. */
+  private isChanging(outputId: string): boolean {
+    if (!this.driver.roonTransport) {
+      // nothing to wait for: the command fails
+      return false;
+    }
+    if (this.change?.outputs.has(outputId)) {
+      return true;
+    }
+    return Date.now() < (this.restoring.get(outputId) ?? 0) && isInterrupted(this.zoneOf(outputId));
   }
 
   // --- commands ---
@@ -538,7 +568,8 @@ export class SpeakerGroups {
   private addOutputs(change: GroupChange, outputs: string[]) {
     for (const outputId of outputs) {
       const zone = this.zoneOf(outputId);
-      (zone ? outputIds(zone) : [outputId]).forEach((id) => change.outputs.add(id));
+      const playback = zone ? playbackOf(zone) : "none";
+      (zone ? outputIds(zone) : [outputId]).forEach((id) => change.outputs.set(id, playback));
     }
   }
 
@@ -554,7 +585,7 @@ export class SpeakerGroups {
       return this.waitForContinuation(playback, outputs);
     }
     const deadline = Date.now() + RESTORE_TIMEOUT_MS;
-    const restored = () => outputs.some((outputId) => (this.zoneOf(outputId)?.state ?? "stopped") !== "stopped");
+    const restored = () => outputs.some((outputId) => !isInterrupted(this.zoneOf(outputId)));
     while (!restored() && Date.now() < deadline && this.driver.roonTransport) {
       await delay(PLAYBACK_POLL_INTERVAL_MS);
     }
@@ -607,23 +638,25 @@ export class SpeakerGroups {
     return new Promise<void>((resolve, reject) => {
       let accepted = false;
       const run = async () => {
-        let finish = () => {};
         const change: GroupChange = {
-          outputs: new Set(),
+          outputs: new Map(),
           intermediate: false,
           resume: true,
           accepted: () => {
             accepted = true;
             resolve();
-          },
-          finished: new Promise((resolve) => (finish = resolve))
+          }
         };
         this.change = change;
         try {
           await execute(change);
         } finally {
           this.change = undefined;
-          finish();
+          for (const [outputId, playback] of change.outputs) {
+            if (playback !== "none") {
+              this.restoring.set(outputId, Date.now() + OTHER_ZONES_TIMEOUT_MS);
+            }
+          }
         }
       };
       this.queue = this.queue.then(run).then(resolve, (e: unknown) => {
@@ -720,7 +753,29 @@ export class SpeakerGroups {
       }
     }
     const [balance] = balances;
-    return balance && balances.size === 1 && balance.size === levels.size ? balance : levels;
+    const unchanged = balance && balances.size === 1 && balance.size === levels.size;
+    return unchanged && this.hasBalance(outputs, balance) ? balance : levels;
+  }
+
+  /**
+   * True if the current volumes of the members which are switched on have the given balance.
+   *
+   * They don't have it if a member was limited to 100 while it was switched off, and is switched on now.
+   */
+  private hasBalance(outputs: Output[], balance: GroupBalance): boolean {
+    const reference = this.groupVolume(outputs, (output) => balance.get(output.output_id)) ?? 0;
+    const current = this.groupVolume(outputs) ?? 0;
+    return (
+      reference === 0 ||
+      outputs.every((output) => {
+        const level = balance.get(output.output_id);
+        return (
+          level === undefined ||
+          isSwitchedOff(output) ||
+          Math.abs(this.level(output)! - (level * current) / reference) < 0.001
+        );
+      })
+    );
   }
 
   private setGroupVolume(outputs: Output[], volume: number) {
