@@ -678,6 +678,10 @@ export class BrowseService {
         log.error(`No items found for id: ${mediaId}`);
         return StatusCodes.NotFound;
       }
+      if (isMessageList(browseResult.list, loadResult.items)) {
+        log.warn(`Can't play '${browseResult.list?.title}', Roon returned: ${firstItem.title}`);
+        return StatusCodes.NotFound;
+      }
       let hint = effectiveHint(firstItem, browseResult.list);
 
       // An album of a search result is a list with the album as its only item: the play actions are one level deeper.
@@ -856,6 +860,11 @@ export class BrowseService {
       if (!firstItem) {
         log.error("First item is unexpectedly undefined");
         return StatusCodes.ServerError;
+      }
+
+      if (isMessageList(browseResult.list, items)) {
+        log.warn(`Can't play '${browseResult.list.title}', Roon returned: ${firstItem.title}`);
+        return StatusCodes.NotFound;
       }
 
       // First item should be the action/action_list for playing this item (eg Play Genre, Play Artist, Play Album)
@@ -1101,6 +1110,16 @@ export class BrowseService {
 /** Identifier of the Roon browse session used by a request. */
 function sessionId(opts: RoonApiBrowseOptions): string {
   return `${opts.hierarchy}|${opts.multi_session_key ?? ""}`;
+}
+
+/**
+ * True if a list only contains a message instead of items.
+ *
+ * Roon returns a single item "Not Found" without a hint for a smart playlist with tracks: the Roon API doesn't support
+ * smart playlists. The item has an item key, but browsing it does nothing.
+ */
+export function isMessageList(list: List | undefined, items: Item[] | undefined): boolean {
+  return list?.count === 1 && list.hint !== "action_list" && items?.length === 1 && !items[0]?.hint;
 }
 
 /**

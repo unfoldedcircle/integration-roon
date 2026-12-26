@@ -555,14 +555,44 @@ test("playItemById: the play actions of a tag have no hint", async (t) => {
 });
 
 test("playItemById: an item without a hint in a regular list is not executed", async (t) => {
-  // returned by Roon for a smart playlist
-  const fake = new FakeRoonBrowse(1, list("Explore", [list("Smart playlist", [{ title: "Not Found" }])]));
+  // unlike the message of a smart playlist, there are other items in the list
+  const fake = new FakeRoonBrowse(1, list("Explore", [list("Settings", [{ title: "Sort By" }, { title: "Other" }])]));
   const service = createService(fake);
   const { items } = await service.browseAndLoad({ hierarchy: "browse", pop_all: true }, 0, 20);
   t.not(await service.playItemById("zone-1", items[0]!.item_key!), uc.StatusCodes.Ok);
   t.is(fake.executed.length, 0);
   // only opened to look for a play action
   t.is(fake.requests.filter((r) => r.type === "browse").length, 2);
+});
+
+test("smart playlist: the message returned by Roon can't be browsed or played", async (t) => {
+  const fake = new FakeRoonBrowse(
+    1,
+    list("Explore", [list("Playlists", [list("Smart", [{ title: "Not Found" }]), playable("Regular")])])
+  );
+  const service = createService(fake);
+  const player = createPlayer(service);
+  const playlists = await browsePage(player, childId(await browsePage(player, undefined), "Playlists"));
+
+  const smart = await browsePage(player, childId(playlists, "Smart"));
+  t.deepEqual(
+    smart.items!.map((i) => [i.title, i.media_id, i.can_play, i.can_browse]),
+    [["Not Found", "", false, false]]
+  );
+  const byPath = await player.browse({
+    media_id: "Playlists/Smart",
+    stable_ids: true,
+    paging: new uc.Paging(1, 20)
+  });
+  t.deepEqual(
+    (byPath as uc.BrowseResult).media!.items!.map((i) => [i.title, i.can_play, i.can_browse]),
+    [["Not Found", false, false]]
+  );
+
+  t.is(await playShown(service, childId(playlists, "Smart")!), uc.StatusCodes.NotFound);
+  t.is(await service.playItemByPath("zone-1", ["Playlists", "Smart"]), uc.StatusCodes.NotFound);
+  t.is(fake.executed.length, 0);
+  t.is(await playShown(service, childId(playlists, "Regular")!), uc.StatusCodes.Ok);
 });
 
 test("live radio: other stations of all loaded pages can be played after playing a station", async (t) => {
