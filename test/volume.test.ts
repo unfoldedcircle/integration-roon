@@ -10,7 +10,8 @@ import {
   calculateVolumeToPercentage,
   calculateVolumeAfterSteps,
   calculateValueToPercentage,
-  clampVolume
+  clampVolume,
+  volumeRange
 } from "../src/volume.js";
 import type { Volume } from "node-roon-api";
 
@@ -24,6 +25,11 @@ function loadTestData(filename: string) {
   const filePath = path.join(dataDir, filename);
   const data = JSON.parse(fs.readFileSync(filePath, "utf-8"));
   return data.outputs[0].volume as Volume;
+}
+
+/** Rounds a value to a multiple of the step size, starting at the minimum. */
+function onStep(value: number, min: number, step = 1) {
+  return Number((min + Math.round((value - min) / step) * step).toFixed(6));
 }
 
 const jsonFiles = fs.readdirSync(dataDir).filter((f) => f.endsWith(".json"));
@@ -108,11 +114,7 @@ test("custom volume ranges: up/down/normalized/absolute", (t) => {
     );
 
     // Test Volume Normalized (0.5)
-    let midValue = range.min + (range.max - range.min) * 0.5;
-    const step = range.step ?? 1.0;
-    if (Number.isInteger(step)) {
-      midValue = Math.round(midValue);
-    }
+    const midValue = onStep(range.min + (range.max - range.min) * 0.5, range.min, range.step);
     t.deepEqual(
       calculateVolumeNormalized(v, 0.5),
       { how: "absolute", value: midValue },
@@ -222,31 +224,65 @@ for (const file of jsonFiles) {
     t.deepEqual(calculateVolumeDown(v), { how: "relative_step", value: -step });
 
     if (v.min !== undefined && v.max !== undefined) {
-      // Test Volume Normalized (0.5)
-      let midValue = v.min + (v.max - v.min) * 0.5;
-      const step = v.step ?? 1.0;
-      if (Number.isInteger(step)) {
-        midValue = Math.round(midValue);
-      }
+      // 0..100 % is the range between the volume limits set in Roon
+      const min = v.hard_limit_min ?? v.min;
+      const max = v.hard_limit_max ?? v.max;
+      const midValue = onStep(min + (max - min) * 0.5, v.min, v.step);
       t.deepEqual(calculateVolumeNormalized(v, 0.5), { how: "absolute", value: midValue });
+      t.deepEqual(calculateVolumeNormalized(v, 0), { how: "absolute", value: min });
+      t.deepEqual(calculateVolumeNormalized(v, 1), { how: "absolute", value: max });
 
-      // Test Volume Normalized (0.0 - min)
-      t.deepEqual(calculateVolumeNormalized(v, 0), { how: "absolute", value: v.min });
-
-      // Test Volume Normalized (1.0 - max)
-      t.deepEqual(calculateVolumeNormalized(v, 1), { how: "absolute", value: v.max });
-
-      // Test Volume Absolute (midValue)
       t.deepEqual(calculateVolumeAbsolute(v, midValue), { how: "absolute", value: midValue });
+      t.deepEqual(calculateVolumeAbsolute(v, min - 10), { how: "absolute", value: min });
+      t.deepEqual(calculateVolumeAbsolute(v, max + 10), { how: "absolute", value: max });
 
-      // Test Volume Absolute (clamped min)
-      t.deepEqual(calculateVolumeAbsolute(v, v.min - 10), { how: "absolute", value: v.min });
-
-      // Test Volume Absolute (clamped max)
-      t.deepEqual(calculateVolumeAbsolute(v, v.max + 10), { how: "absolute", value: v.max });
+      // every slider position is a valid value, and shown as the same percentage if there are enough steps
+      for (let percent = 0; percent <= 100; percent++) {
+        const { value } = calculateVolumeNormalized(v, percent / 100);
+        const steps = (value - v.min) / (v.step ?? 1);
+        t.true(value >= min && value <= max, `${percent} % is within the limits: ${value}`);
+        t.true(Math.abs(steps - Math.round(steps)) < 1e-6, `${percent} % is a multiple of the step size: ${value}`);
+        t.true(Math.abs(calculateValueToPercentage(v, value) - percent) <= 1, `${percent} % is shown for ${value}`);
+      }
     }
   });
 }
+
+// --- volume limits set in Roon --------------------------------------------------------------------------------------
+
+/** Volume control with a maximum of 8 and a comfort limit of 6, as reported by a Roon Core 2.76. */
+const LIMITED: Volume = {
+  type: "number",
+  min: 0,
+  max: 100,
+  value: 5,
+  step: 1,
+  is_muted: false,
+  hard_limit_min: 0,
+  hard_limit_max: 8,
+  soft_limit: 6
+};
+
+test("volume limits: 0..100 % is the range between the limits, the comfort limit can be exceeded", (t) => {
+  t.deepEqual(volumeRange(LIMITED), { min: 0, max: 8 });
+  t.deepEqual(calculateVolumeNormalized(LIMITED, 1), { how: "absolute", value: 8 });
+  t.deepEqual(calculateVolumeNormalized(LIMITED, 0.5), { how: "absolute", value: 4 });
+  t.is(calculateValueToPercentage(LIMITED, 4), 50);
+  t.is(calculateValueToPercentage(LIMITED, 8), 100);
+});
+
+test("volume limits: a volume outside the limits is shown as 0 or 100 %", (t) => {
+  t.is(calculateValueToPercentage(LIMITED, 10), 100);
+  t.is(calculateValueToPercentage({ ...LIMITED, hard_limit_min: 3 }, 1), 0);
+  t.is(calculateValueToPercentage({ ...LIMITED, hard_limit_min: 8 }, 8), 0);
+});
+
+test("volume limits: limits which don't match the range of the device are ignored", (t) => {
+  t.deepEqual(volumeRange({ ...LIMITED, hard_limit_min: -10, hard_limit_max: 200 }), { min: 0, max: 100 });
+  t.deepEqual(volumeRange({ ...LIMITED, hard_limit_min: 50, hard_limit_max: 8 }), { min: 0, max: 100 });
+  t.is(volumeRange({ type: "incremental" }), undefined);
+  t.is(volumeRange({ type: "number", min: 0 }), undefined);
+});
 
 // --- optimistic volume value ----------------------------------------------------------------------------------------
 
@@ -264,14 +300,16 @@ test("calculateVolumeAfterSteps: clamps to min and max", (t) => {
   t.is(calculateVolumeAfterSteps(v, 2, -5), 1);
 });
 
-test("calculateVolumeAfterSteps: clamps to the soft limit", (t) => {
-  const v: Volume = { type: "number", min: 0, max: 100, step: 1, value: 78, soft_limit: 80, is_muted: false };
-  t.is(calculateVolumeAfterSteps(v, 78, 5), 80);
-  t.is(calculateVolumeAfterSteps(v, 78, -5), 73);
+test("calculateVolumeAfterSteps: clamps to the maximum set in Roon, not to the comfort limit", (t) => {
+  t.is(calculateVolumeAfterSteps(LIMITED, 5, 1), 6);
+  t.is(calculateVolumeAfterSteps(LIMITED, 6, 1), 7);
+  t.is(calculateVolumeAfterSteps(LIMITED, 7, 1), 8);
+  t.is(calculateVolumeAfterSteps(LIMITED, 8, 1), 8);
+  t.is(calculateVolumeAfterSteps(LIMITED, 8, -5), 3);
 });
 
 test("calculateVolumeAfterSteps: db volume with fractional step", (t) => {
-  const v: Volume = { type: "db", min: -99.9, max: -10, step: 0.1, value: -25, soft_limit: -25, is_muted: false };
+  const v: Volume = { type: "db", min: -99.9, max: -10, step: 0.1, value: -25, hard_limit_max: -25, is_muted: false };
   t.is(calculateVolumeAfterSteps(v, -25.3, 1), -25.2);
   t.is(calculateVolumeAfterSteps(v, -25.3, 3), -25);
   t.is(calculateVolumeAfterSteps(v, -25.3, 10), -25);
@@ -288,10 +326,10 @@ test("calculateVolumeAfterSteps: incremental volume has no value", (t) => {
   t.is(calculateVolumeAfterSteps(v, 0, 1), undefined);
 });
 
-test("clampVolume: without range or soft limit the value is unchanged", (t) => {
+test("clampVolume: without a range the value is unchanged", (t) => {
   t.is(clampVolume({ type: "number" }, 123), 123);
-  t.is(clampVolume({ type: "number", min: 0, max: 100, soft_limit: 60 }, 70), 60);
-  t.is(clampVolume({ type: "number", min: 0, max: 100, soft_limit: 60 }, -1), 0);
+  t.is(clampVolume({ type: "number", min: 0, max: 100, hard_limit_max: 60 }, 70), 60);
+  t.is(clampVolume({ type: "number", min: 0, max: 100, hard_limit_max: 60 }, -1), 0);
 });
 
 test("calculateValueToPercentage: converts a native value with the volume range", (t) => {

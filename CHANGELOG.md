@@ -9,8 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 _Changes in the next release_
 
+### Changed
+
+- Volume: 0 to 100 % is the range between the volume limits set in Roon. Without limits, nothing changes ([#170](https://github.com/unfoldedcircle/integration-roon/issues/170)).
+
 ### Fixed
 
+- Volume: the slider could exceed the volume limits set in Roon, and send values which are not a multiple of the volume step of the device ([#170](https://github.com/unfoldedcircle/integration-roon/issues/170)).
+- Volume: the shown volume jumped back to the comfort limit of Roon while changing the volume above it ([#171](https://github.com/unfoldedcircle/integration-roon/issues/171)).
 - Media browsing: items of an already loaded page could no longer be opened or played ("Bad request") after the next page of a long list was loaded.
 - Media browsing: another live radio station can be played from the same list, without opening the list again ([#150](https://github.com/unfoldedcircle/integration-roon/issues/150)).
 - Media browsing: tags can be played. The item "Play Tag" is hidden, like the play actions of albums and playlists ([#155](https://github.com/unfoldedcircle/integration-roon/issues/155)).
