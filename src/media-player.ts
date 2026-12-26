@@ -241,6 +241,31 @@ export function optionalText(text: string | null | undefined, maxLength: number 
   return trimmed ? truncate(trimmed, maxLength) : undefined;
 }
 
+/**
+ * Title of the Roon play action for the `action` parameter of the play media command.
+ *
+ * Roon doesn't offer all actions for every item: artists, composers, genres and tags only have "Shuffle" and
+ * "Start Radio".
+ *
+ * @return undefined for the default action of the item, which is also used for an unknown action.
+ */
+function roonPlayAction(action: unknown): string | undefined {
+  switch (action) {
+    case uc.KnownMediaPlayAction.PlayNext:
+      return "Add Next";
+    case uc.KnownMediaPlayAction.AddToQueue:
+      return "Queue";
+    case uc.KnownMediaPlayAction.PlayNow:
+    case undefined:
+    case null:
+    case "":
+      return undefined;
+    default:
+      log.warn(`Ignoring unsupported play action: ${action}`);
+      return undefined;
+  }
+}
+
 /** Delay after the last completed volume request until the volume reported by Roon is taken over. */
 export const VOLUME_RECONCILE_DELAY_MS = 300;
 
@@ -388,7 +413,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
           }
           const itemKey = params.media_id;
           const mediaType = params?.media_type as string;
-          const action = params?.action as string;
+          const playAction = roonPlayAction(params?.action);
 
           if (!this.roonDriver.browseService) {
             return uc.StatusCodes.ServiceUnavailable;
@@ -400,9 +425,6 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
 
           const searchItem = parseSearchMediaType(mediaType);
           if (mediaType === "library" || mediaType === "track" || searchItem) {
-            if (action) {
-              log.warn("Play action parameter is not supported");
-            }
             // media_id is a roon browser id
             // Roon quirk: a media_id returned from a search requires matching hierarchy and browse session.
             const hierarchy: RoonApiBrowseHierarchy = searchItem ? "search" : "browse";
@@ -411,29 +433,12 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
               this.zoneOrOutputId,
               itemKey,
               hierarchy,
-              browseSessionKey(this.id, searchItem?.mediaClass)
+              browseSessionKey(this.id, searchItem?.mediaClass),
+              playAction
             );
           } else {
             // media_id is a path matching the Roon menu structure
             const pathList = splitMediaPath(itemKey);
-            let playAction;
-
-            // best effort play action. Might work, or not with the mysterious Roon API
-            switch (action) {
-              case uc.KnownMediaPlayAction.PlayNow:
-                // use default action
-                break;
-              case uc.KnownMediaPlayAction.PlayNext:
-                playAction = "Add Next";
-                break;
-              case uc.KnownMediaPlayAction.AddToQueue:
-                playAction = "Queue";
-                break;
-              default:
-                log.warn(`Ignoring unsupported play action: ${action}`);
-                break;
-            }
-
             return await this.roonDriver.browseService.playItemByPath(this.zoneOrOutputId, pathList, playAction);
           }
         }

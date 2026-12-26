@@ -61,7 +61,8 @@ Some behavior is defined by the Roon API and can't be changed by the integration
 - **Smart playlists** are listed in the media browser, but they can't be opened or played: the Roon API returns "Not
   Found" instead of the tracks. As a workaround, add the tracks to a regular playlist in Roon.
 - **Artists, composers, genres and tags** always start shuffled: Roon only offers _Shuffle_ and _Start Radio_ for them.
-  To play in order, open the item and play an album or a track.
+  To play in order, open the item and play an album or a track. _Play next_ and _Add to queue_ are not available either.
+- **Live radio stations** always start immediately, also with _Play next_ and _Add to queue_.
 - **Restart of the Roon Core**: items of a list which was opened before the restart can't be used anymore, because Roon
   assigns new item IDs. Open the list again. A lost connection, e.g. during standby, doesn't affect open lists.
 

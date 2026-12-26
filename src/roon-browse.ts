@@ -604,10 +604,12 @@ export class BrowseService {
    * @param {string} mediaId - The unique identifier of the media item to play.
    * @param {RoonApiBrowseHierarchy} hierarchy - Optional hierarchy key if the item wasn't retrieved from a browse operation. Defaults to "browse".
    * @param multiSessionKey The browse session the item was returned from.
+   * @param action The title of the Roon play action, e.g. "Queue". Leave blank for the first one, the Roon default.
+   *               Ignored for an item which is an action itself, e.g. a live radio station.
    * @return {Promise<StatusCodes>} The status of the playback operation.
    * - `StatusCodes.Ok` if playback is successfully initiated.
    * - `StatusCodes.BadRequest` if the requested ID is unsupported or invalid.
-   * - `StatusCodes.NotFound` if the requested ID could not be found.
+   * - `StatusCodes.NotFound` if the requested ID could not be found, or if the item doesn't have the play action.
    * - `StatusCodes.ServiceUnavailable` if the browse service is not available.
    * - `StatusCodes.ServerError` if an unexpected error occurs during the operation.
    */
@@ -615,17 +617,19 @@ export class BrowseService {
     zoneId: string,
     mediaId: string,
     hierarchy: RoonApiBrowseHierarchy = "browse",
-    multiSessionKey?: string
+    multiSessionKey?: string,
+    action?: string
   ): Promise<StatusCodes> {
     // Item keys are only valid in the session they were returned from
-    return this.exclusive(() => this.playItemByIdInternal(zoneId, mediaId, hierarchy, multiSessionKey));
+    return this.exclusive(() => this.playItemByIdInternal(zoneId, mediaId, hierarchy, multiSessionKey, action));
   }
 
   private async playItemByIdInternal(
     zoneId: string,
     mediaId: string,
     hierarchy: RoonApiBrowseHierarchy,
-    multiSessionKey?: string
+    multiSessionKey?: string,
+    action?: string
   ): Promise<StatusCodes> {
     log.info(`Playing item by ID: ${mediaId}`);
     try {
@@ -749,7 +753,22 @@ export class BrowseService {
         return StatusCodes.BadRequest;
       }
 
-      const playAction = loadResult.items?.[0];
+      let playAction = loadResult.items?.[0];
+      if (action && playAction?.title !== action) {
+        // only the first action is loaded so far
+        const { items = [] } = await this.load({
+          hierarchy,
+          multi_session_key: multiSessionKey,
+          offset: 0,
+          count: PAGE_SIZE
+        });
+        playAction = items.find((item) => item.title === action);
+        if (!playAction) {
+          // e.g. artists and tags: don't start playback if the item should be added to the queue
+          log.warn(`Could not find play action '${action}' in ${items.map((i) => i.title).join(", ")}`);
+          return StatusCodes.NotFound;
+        }
+      }
       if (!playAction) {
         log.error(`No play action found for id: ${mediaId}`);
         return StatusCodes.BadRequest;

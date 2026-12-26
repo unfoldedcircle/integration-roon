@@ -19,6 +19,7 @@ _Changes in the next release_
 - Media browsing: browsing or searching with one media-player entity no longer closes the lists shown for another entity ([#152](https://github.com/unfoldedcircle/integration-roon/issues/152)).
 - Media search: items of the first page stay usable after loading the next page of the search result ([#153](https://github.com/unfoldedcircle/integration-roon/issues/153)).
 - Media browsing: "Not Found" in a smart playlist is no longer shown as a playable item, and playing the smart playlist returns "not found" instead of a server error. The Roon API doesn't support smart playlists ([#154](https://github.com/unfoldedcircle/integration-roon/issues/154)).
+- Media browsing and search: "Play next" and "Add to queue" played the item immediately. They now return "not found" for artists, composers, genres and tags, where Roon doesn't offer them ([#166](https://github.com/unfoldedcircle/integration-roon/issues/166)).
 
 ---
 
