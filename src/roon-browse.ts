@@ -57,6 +57,21 @@ interface ListActions {
 }
 
 /**
+ * What is known about the browse sessions of a Roon Core.
+ *
+ * Roon keeps the browse sessions of an extension if the connection is lost: the state must be reused for the next
+ * connection to the same Core, otherwise lists which are still open are opened again and get new item keys.
+ */
+export class BrowseState {
+  /** Position of path elements in their list, as found by the last path resolution. Key: hierarchy and path. */
+  readonly pathIndexCache = new Map<string, number>();
+  /** Open lists of each Roon browse session, indexed by their level. Key: hierarchy and multi session key. */
+  readonly openLists = new Map<string, (OpenList | undefined)[]>();
+  /** Actions of the last list with actions in each Roon browse session. Key: hierarchy and multi session key. */
+  readonly listActions = new Map<string, ListActions>();
+}
+
+/**
  * Wrap a callback based Roon request in a promise that is rejected if the callback is not called in time.
  *
  * A late callback after the timeout is ignored.
@@ -89,19 +104,16 @@ function roonRequest<T>(invoke: (cb: (err: string | false, result: T) => void) =
  */
 export class BrowseService {
   private queue: Promise<unknown> = Promise.resolve();
-  /** Position of path elements in their list, as found by the last path resolution. Key: hierarchy and path. */
-  private readonly pathIndexCache = new Map<string, number>();
-  /** Open lists of each Roon browse session, indexed by their level. Key: hierarchy and multi session key. */
-  private readonly openLists = new Map<string, (OpenList | undefined)[]>();
-  /** Actions of the last list with actions in each Roon browse session. Key: hierarchy and multi session key. */
-  private readonly listActions = new Map<string, ListActions>();
+  /** Browse sessions which are known to exist on the Roon Core since this connection was established. */
+  private readonly knownSessions = new Set<string>();
 
   constructor(
     private browseApi: RoonApiBrowse,
     private imageConfig: RoonImageOptions,
     private coreIp: string,
     private roonPort: number,
-    private requestTimeoutMs: number = BROWSE_REQUEST_TIMEOUT_MS
+    private requestTimeoutMs: number = BROWSE_REQUEST_TIMEOUT_MS,
+    private readonly state: BrowseState = new BrowseState()
   ) {}
 
   /**
@@ -122,23 +134,61 @@ export class BrowseService {
    * @param isAction The item key is a play action: Roon executes it and returns to the list containing the played item.
    */
   private async browse(opts: RoonApiBrowseOptions, isAction = false): Promise<RoonApiBrowseResponse> {
+    if (opts.item_key) {
+      await this.verifySession(opts);
+    }
     const response = await roonRequest<RoonApiBrowseResponse>(
       (cb) => this.browseApi.browse(opts, cb),
       this.requestTimeoutMs
     );
+    const session = sessionId(opts);
+    this.knownSessions.add(session);
     if (response?.action === "list" && response.list) {
-      const session = sessionId(opts);
       const level = response.list.level;
       // the lists below the returned one have been closed by Roon
-      const lists = (this.openLists.get(session) ?? []).slice(0, level + 1);
+      const lists = (this.state.openLists.get(session) ?? []).slice(0, level + 1);
       // An executed action returns to a list which is still open: it keeps the item key it was opened with. An item can
       // only open a list below the root, so the root list returned for an item is also the result of an action.
       if (!isAction && !(opts.item_key && level === 0)) {
         lists[level] = { itemKey: opts.item_key, list: response.list };
       }
-      this.openLists.set(session, lists);
+      this.state.openLists.set(session, lists);
     }
     return response;
+  }
+
+  /**
+   * Make sure that the browse session of an item key exists on the Roon Core.
+   *
+   * The sessions are gone after a restart of the Core. Browsing an item key in a session which doesn't exist is not an
+   * error: Roon creates the session and returns the root list, the same response as for a started radio station. Only a
+   * load request reports a missing session. Once a session exists, unknown item keys are rejected.
+   *
+   * @throws Error `InvalidItemKey` if the session doesn't exist.
+   */
+  private async verifySession(opts: RoonApiBrowseOptions) {
+    const session = sessionId(opts);
+    if (this.knownSessions.has(session)) {
+      return;
+    }
+    try {
+      await this.load({
+        hierarchy: opts.hierarchy,
+        multi_session_key: opts.multi_session_key,
+        level: 0,
+        offset: 0,
+        count: 1
+      });
+    } catch (e: unknown) {
+      if (e instanceof Error && e.message === "SessionNotFound") {
+        log.debug("Browse session '%s' doesn't exist anymore", session);
+        this.state.openLists.delete(session);
+        this.state.listActions.delete(session);
+        throw new Error("InvalidItemKey");
+      }
+      throw e;
+    }
+    this.knownSessions.add(session);
   }
 
   /**
@@ -180,10 +230,10 @@ export class BrowseService {
       return;
     }
     const session = sessionId(opts);
-    let actions = this.listActions.get(session);
+    let actions = this.state.listActions.get(session);
     if (actions?.itemKey !== opts.item_key) {
       actions = { itemKey: opts.item_key, items: new Map() };
-      this.listActions.set(session, actions);
+      this.state.listActions.set(session, actions);
     }
     for (const [i, item] of items.entries()) {
       if (item.hint === "action" && item.item_key) {
@@ -202,7 +252,7 @@ export class BrowseService {
    *          action is no longer in the list.
    */
   private async replayAction(opts: RoonApiBrowseOptions): Promise<RoonApiBrowseResponse | undefined> {
-    const actions = this.listActions.get(sessionId(opts));
+    const actions = this.state.listActions.get(sessionId(opts));
     const action = actions?.items.get(opts.item_key ?? "");
     if (!actions || !action) {
       return undefined;
@@ -233,7 +283,7 @@ export class BrowseService {
     offset: number,
     count: number
   ): Promise<BrowseAndLoadResult | undefined> {
-    const open = this.openLists.get(sessionId(opts))?.find((entry) => entry && entry.itemKey === opts.item_key);
+    const open = this.state.openLists.get(sessionId(opts))?.find((entry) => entry && entry.itemKey === opts.item_key);
     if (!open) {
       return undefined;
     }
@@ -386,7 +436,7 @@ export class BrowseService {
         // A path stored in a button mapping is resolved again and again: try the position where the element was found
         // the last time. The title is verified, so a changed library only costs the additional request.
         const cacheKey = JSON.stringify([hierarchy, ...path.slice(0, level + 1)]);
-        const cachedIndex = this.pathIndexCache.get(cacheKey);
+        const cachedIndex = this.state.pathIndexCache.get(cacheKey);
         if (cachedIndex !== undefined) {
           if (cachedIndex < totalCount) {
             const loadResult = await this.load({
@@ -401,7 +451,7 @@ export class BrowseService {
             }
           }
           if (!found) {
-            this.pathIndexCache.delete(cacheKey);
+            this.state.pathIndexCache.delete(cacheKey);
           }
         }
 
@@ -479,14 +529,14 @@ export class BrowseService {
    * Remember the position of a path element in its list. The oldest entry is dropped if the cache is full.
    */
   private rememberPathIndex(cacheKey: string, index: number) {
-    this.pathIndexCache.delete(cacheKey);
-    if (this.pathIndexCache.size >= PATH_INDEX_CACHE_SIZE) {
-      const oldest = this.pathIndexCache.keys().next().value;
+    this.state.pathIndexCache.delete(cacheKey);
+    if (this.state.pathIndexCache.size >= PATH_INDEX_CACHE_SIZE) {
+      const oldest = this.state.pathIndexCache.keys().next().value;
       if (oldest !== undefined) {
-        this.pathIndexCache.delete(oldest);
+        this.state.pathIndexCache.delete(oldest);
       }
     }
-    this.pathIndexCache.set(cacheKey, index);
+    this.state.pathIndexCache.set(cacheKey, index);
   }
 
   buildImageUrl(imageKey: string): string {
