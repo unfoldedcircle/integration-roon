@@ -465,7 +465,7 @@ test.serial("a member is deselected in the setup while it is grouped", async (t)
   await waitForMembers(LIVING, [LIVING, KITCHEN]);
 
   const setupEvent = (since: number) =>
-    remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.event_type !== "START", { since });
+    remote.waitForEvent((e) => e.msg === "driver_setup_change" && e.msg_data.state === "WAIT_USER_ACTION", { since });
   let since = remote.events.length;
   await remote.request("setup_driver", { setup_data: {}, reconfigure: true });
   await setupEvent(since);

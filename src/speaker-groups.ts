@@ -35,6 +35,11 @@ const RESTORE_TIMEOUT_MS = 3000;
  * the zone the change was requested for. A zone can also lose its queue.
  */
 const OTHER_ZONES_TIMEOUT_MS = 2000;
+/**
+ * Maximum time until a group command is answered which has to wait for other changes. They take several seconds each: the
+ * Remote would report a timeout.
+ */
+const COMMAND_ANSWER_MS = 3000;
 /** Maximum time a playback command waits for a running change. */
 const PLAYBACK_COMMAND_WAIT_MS = 3000;
 
@@ -192,6 +197,8 @@ function hasPlayback(zone: Zone): boolean {
 export class SpeakerGroups {
   /** Group changes are executed one after the other: Roon needs some time for each of them. */
   private queue: Promise<unknown> = Promise.resolve();
+  /** Number of running and waiting changes. */
+  private queued = 0;
   /** The running change. */
   private change: GroupChange | undefined;
   /** Outputs of finished changes whose zone might not have its state back yet, with the time to wait for it. */
@@ -632,25 +639,38 @@ export class SpeakerGroups {
    * Execute a group change after all previous ones are finished.
    *
    * @param execute The change. It calls `accepted` once Roon accepted the first request.
-   * @return Resolves when the change is accepted or finished, rejects if it fails before that.
+   * @return Resolves when the change is accepted or finished, or after {@link COMMAND_ANSWER_MS} if it has to wait.
+   *   Rejects if it fails before that.
    */
   private exclusive(execute: (change: GroupChange) => Promise<void>): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      let accepted = false;
+      let answered = false;
+      const answer = () => {
+        answered = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      // without waiting, the result of the first request is returned: it can fail
+      const timer =
+        this.queued > 0
+          ? setTimeout(() => {
+              log.info("The group command waits for another one: answered before it is finished");
+              answer();
+            }, COMMAND_ANSWER_MS)
+          : undefined;
+      this.queued++;
       const run = async () => {
         const change: GroupChange = {
           outputs: new Map(),
           intermediate: false,
           resume: true,
-          accepted: () => {
-            accepted = true;
-            resolve();
-          }
+          accepted: answer
         };
         this.change = change;
         try {
           await execute(change);
         } finally {
+          this.queued--;
           this.change = undefined;
           for (const [outputId, playback] of change.outputs) {
             if (playback !== "none") {
@@ -659,9 +679,10 @@ export class SpeakerGroups {
           }
         }
       };
-      this.queue = this.queue.then(run).then(resolve, (e: unknown) => {
-        if (accepted) {
-          log.error("Group change failed after the first request: %s", e instanceof Error ? e.message : e);
+      this.queue = this.queue.then(run).then(answer, (e: unknown) => {
+        clearTimeout(timer);
+        if (answered) {
+          log.error("Group change failed after the command was answered: %s", e instanceof Error ? e.message : e);
         }
         reject(e);
       });

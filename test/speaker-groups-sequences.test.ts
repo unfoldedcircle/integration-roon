@@ -299,6 +299,27 @@ test.serial("a volume limit set in Roon, or a player changed on its own, starts 
   t.is(await groupVolume(LIVING), 87);
 });
 
+// --- waiting group commands ---
+
+test.serial("a group command is answered after 3 s at most, also if it waits for other changes", async (t) => {
+  // two requests, each with an interruption of 2 s
+  const { core, waitForMembers, command } = await start(t, { interruptionMs: 2000 });
+  t.is(await command(LIVING, "join", { group_members: [KITCHEN] }), 200);
+  const begin = Date.now();
+  const answers = await Promise.all([
+    command(LIVING, "set_group", { group_members: [BATH] }),
+    command(LIVING, "join", { group_members: [KITCHEN] }),
+    // fails when it is executed: only logged, the command is already answered
+    command(LIVING, "join", { group_members: [OFFICE] })
+  ]);
+  const ms = Date.now() - begin;
+  t.deepEqual(answers, [200, 200, 200]);
+  t.true(ms < 3400, `${ms} ms`);
+  // both changes are executed
+  await waitForMembers(LIVING, [LIVING, KITCHEN, BATH], 9000);
+  t.is(core.requestsOf("group_outputs").length, 3);
+});
+
 // --- waiting commands ---
 
 test.serial("a waiting command of an added player acts on the group", async (t) => {
