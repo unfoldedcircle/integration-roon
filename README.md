@@ -54,6 +54,11 @@ The media browser shows the play queue of the zone as its first entry, "Queue". 
 playing. Selecting a track continues playback from there. The queue is read-only: the Roon API has no functions to
 remove or reorder queue items.
 
+## Smart playlists
+
+Roon smart playlists are listed in the media browser, but they can't be opened or played: the Roon API returns "Not
+Found" instead of the tracks. As a workaround, add the tracks to a regular playlist in Roon.
+
 ## Simple commands
 
 Besides the standard media-player commands, each Roon media-player entity offers the following simple commands. They

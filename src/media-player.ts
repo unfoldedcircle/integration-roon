@@ -13,7 +13,7 @@ import log from "./loggers.js";
 import type { ControlAction, LoopSetting, Output, SourceControl, Volume } from "node-roon-api";
 import RoonApiTransport from "node-roon-api-transport";
 import type { Item, RoonApiBrowseHierarchy, RoonApiBrowseOptions } from "node-roon-api-browse";
-import type { BrowseAndLoadResult, BrowseService } from "./roon-browse.js";
+import { type BrowseAndLoadResult, type BrowseService, isMessageList } from "./roon-browse.js";
 import { browseSessionKey, SEARCH_CATEGORIES } from "./search-categories.js";
 import {
   createMediaPath,
@@ -845,7 +845,8 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
         mediaType,
         mediaPath,
         hierarchy,
-        listLevel: header.level
+        listLevel: header.level,
+        displayOnly: isMessageList(header, result.items)
       });
       const browseItem = new uc.BrowseMediaItem(contentId, title, {
         subtitle: optionalText(header.subtitle),
@@ -885,6 +886,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
    *   - `mediaPath`: media path of the containing list. If set, path-based media IDs are created.
    *   - `hierarchy`: the Roon browse hierarchy of the items, default `browse`.
    *   - `listLevel`: the Roon browse level of the containing list.
+   *   - `displayOnly`: the items have no click action, e.g. a message returned by Roon.
    *   - `mediaClass`: media class to set for all items, e.g. for the results of a search limited to a media class.
    */
   private convertItems(
@@ -895,6 +897,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       mediaPath?: string;
       hierarchy?: RoonApiBrowseHierarchy;
       listLevel?: number;
+      displayOnly?: boolean;
       mediaClass?: uc.MediaClass;
     }
   ): uc.BrowseMediaItem[] {
@@ -912,7 +915,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
             : undefined;
 
         // A header or an item without an item key has no click action.
-        let addressable = !!item.item_key && hint !== "header";
+        let addressable = !!item.item_key && hint !== "header" && !override?.displayOnly;
         let mediaContentId = "";
         if (addressable) {
           if (isPathBrowsing) {
