@@ -32,7 +32,9 @@ import {
   getStandbySupport,
   isLiveStream,
   mediaPlayerAttributesFromZone,
-  newEntityFromZone
+  newEntityFromZone,
+  sameVolumeFeatures,
+  volumeFeatures
 } from "./util.js";
 import { type RoonDriver as RoonDriverInterface, RoonMediaPlayer } from "./media-player.js";
 
@@ -54,7 +56,14 @@ import {
   NOT_ENABLED_TITLE,
   SELECT_ZONES_TITLE
 } from "./setup-texts.js";
-import { outputRecord, parseSelection, unboundOutputs, type ZoneCandidate, zoneCandidates } from "./zone-selection.js";
+import {
+  outputRecord,
+  parseSelection,
+  recordWithVolume,
+  unboundOutputs,
+  type ZoneCandidate,
+  zoneCandidates
+} from "./zone-selection.js";
 import {
   type CoreAddress,
   formatCoreAddress,
@@ -86,6 +95,9 @@ const PREVIOUS_CORE_WAIT_MS = 5_000;
 /** Maximum time to wait for the Roon get_zones response during setup. */
 const GET_ZONES_TIMEOUT_MS = 10_000;
 
+/** Time to wait after a volume control appeared or disappeared, before it is taken over: Roon changes it in steps. */
+const VOLUME_CONTROL_CHECK_DELAY_MS = 2_000;
+
 /** Optional driver settings, for tests. */
 export interface RoonDriverOptions {
   /** Maximum time to wait for the Roon Core pairing during setup, in milliseconds. */
@@ -94,6 +106,8 @@ export interface RoonDriverOptions {
   reconnectDelayMs?: number;
   /** Maximum time to establish the connection to a manually entered Core address, in milliseconds. */
   connectTimeoutMs?: number;
+  /** Time to wait before a changed volume control of an output is taken over, in milliseconds. */
+  volumeControlCheckDelayMs?: number;
 }
 
 /** The screen of the running setup the next user response belongs to. */
@@ -141,6 +155,8 @@ export default class RoonDriver implements RoonDriverInterface {
   /** Number of times the user was asked to try again in the running setup. */
   private pairingRetries = 0;
   private readonly pairingTimeoutMs: number;
+  private readonly volumeControlCheckDelayMs: number;
+  private volumeControlTimer: NodeJS.Timeout | undefined;
   private static imageConfig: RoonImageOptions = {
     scale: "fit",
     width: 480,
@@ -150,6 +166,7 @@ export default class RoonDriver implements RoonDriverInterface {
 
   constructor(options: RoonDriverOptions = {}) {
     this.pairingTimeoutMs = options.pairingTimeoutMs ?? PAIRING_TIMEOUT_MS;
+    this.volumeControlCheckDelayMs = options.volumeControlCheckDelayMs ?? VOLUME_CONTROL_CHECK_DELAY_MS;
     this.driver = new uc.IntegrationAPI();
     this.settings = new Settings(this.driver.getConfigDirPath());
     this.driver.init("driver.json", this.handleDriverSetup.bind(this));
@@ -506,6 +523,8 @@ export default class RoonDriver implements RoonDriverInterface {
         this.driver.addAvailableEntity(
           newEntityFromZone(candidate.record, this, candidate.outputId ? liveZone : undefined)
         );
+      } else {
+        this.updateVolumeFeatures(candidate.record);
       }
     }
 
@@ -851,6 +870,8 @@ export default class RoonDriver implements RoonDriverInterface {
           this.updateEntityAvailability();
           this.syncDiscoveredOutputs();
         }
+        this.scheduleVolumeControlCheck(data.zones_added, true);
+        this.scheduleVolumeControlCheck(data.zones_changed, false);
         break;
       }
       case "Subscribed": {
@@ -870,6 +891,7 @@ export default class RoonDriver implements RoonDriverInterface {
         // Configured entities whose output isn't part of any Roon zone are not available (e.g. endpoint offline)
         this.updateEntityAvailability();
         this.syncDiscoveredOutputs();
+        this.scheduleVolumeControlCheck(data.zones, false);
         break;
       }
       case "Unsubscribed": {
@@ -908,6 +930,105 @@ export default class RoonDriver implements RoonDriverInterface {
     } catch (e) {
       log.error("Failed to update the available entities of new Roon outputs: %o", e);
     }
+  }
+
+  /**
+   * Check the volume controls later, if an output has another volume control than its entity.
+   *
+   * The volume control can change at any time in the audio settings of Roon. Roon then removes the zone and adds it
+   * again. The added zone might not have the volume control yet, and Roon doesn't report it afterwards: it is only
+   * known by requesting the zones again.
+   *
+   * @param zones The zones reported by Roon.
+   * @param added True for added zones: a missing volume control is also checked if the entity doesn't have one.
+   */
+  private scheduleVolumeControlCheck(zones: Zone[] | undefined, added: boolean) {
+    const changed = this.entityRecords().some((record) => {
+      const outputId = entityOutputId(record);
+      const output = outputId && zones?.map((zone) => findZoneOutput(zone, outputId)).find((o) => o !== undefined);
+      return output && ((added && !output.volume) || !sameVolumeFeatures(output.volume, record.outputs[0]?.volume));
+    });
+    // an added zone restarts the time, other changes don't: they can happen all the time during playback
+    if (!changed || (this.volumeControlTimer && !added)) {
+      return;
+    }
+    this.cancelVolumeControlCheck();
+    this.volumeControlTimer = setTimeout(() => {
+      this.volumeControlTimer = undefined;
+      this.checkVolumeControls();
+    }, this.volumeControlCheckDelayMs);
+  }
+
+  private cancelVolumeControlCheck() {
+    clearTimeout(this.volumeControlTimer);
+    this.volumeControlTimer = undefined;
+  }
+
+  /** Take over volume controls of Roon outputs which appeared, disappeared or changed their type. Never rejects. */
+  private async checkVolumeControls() {
+    const transport = this.roonTransport;
+    try {
+      const zones = await this.getRoonZones();
+      if (transport !== this.roonTransport) {
+        return;
+      }
+      for (const record of this.entityRecords()) {
+        const outputId = entityOutputId(record);
+        const zone = outputId ? zones.find((z) => findZoneOutput(z, outputId)) : undefined;
+        if (!zone) {
+          // offline: keep the last known volume control
+          continue;
+        }
+        const volume = findZoneOutput(zone, outputId)?.volume;
+        const entityId = record.zone_id;
+
+        if (!sameVolumeFeatures(volume, record.outputs[0]?.volume)) {
+          log.info(`Volume control of ${record.display_name} (${entityId}) changed: ${volume?.type ?? "none"}`);
+          const updated = recordWithVolume(record, volume);
+          if (this.discoveredOutputs.has(entityId)) {
+            this.discoveredOutputs.set(entityId, updated);
+          } else if (!this.config.updateZone(updated)) {
+            log.warn("Zone configuration could not be saved, it is only valid until the next restart");
+          }
+          this.updateVolumeFeatures(updated);
+        }
+
+        // the zones of the subscription are used for attributes and commands
+        const liveZone = this.currentZone(entityId);
+        const liveOutput = findZoneOutput(liveZone, outputId);
+        if (liveZone && liveOutput && !sameVolumeFeatures(volume, liveOutput.volume)) {
+          liveOutput.volume = volume;
+          this.updateMediaPlayerFromZone(liveZone);
+        }
+      }
+    } catch (e) {
+      log.error("Failed to check the volume controls: %s", e);
+    }
+  }
+
+  /**
+   * Update the volume features of an existing entity, and notify the Remote if they changed.
+   *
+   * The entity object is kept: it has the state of the running playback and of the media browser.
+   */
+  private updateVolumeFeatures(record: Zone) {
+    const entity = this.driver.getAvailableEntities().getEntity(record.zone_id);
+    if (!entity) {
+      return;
+    }
+    const all: string[] = [uc.MediaPlayerFeatures.Volume, uc.MediaPlayerFeatures.VolumeUpDown];
+    const current = entity.features ?? [];
+    const features = volumeFeatures(record.outputs?.[0]?.volume);
+    if (all.every((feature) => current.includes(feature) === (features as string[]).includes(feature))) {
+      return;
+    }
+    entity.features = [...current.filter((feature) => !all.includes(feature)), ...features];
+    this.driver.updateAvailableEntity(entity, { notify: true });
+  }
+
+  /** The records of all entities: the configured ones, and the new outputs offered to the Remote. */
+  private entityRecords(): Zone[] {
+    return [...this.configuredZones(), ...this.discoveredOutputs.values()];
   }
 
   /**
@@ -1069,6 +1190,7 @@ export default class RoonDriver implements RoonDriverInterface {
     this.roonCore = null;
     this.roonTransport = null;
     this.browseService = null;
+    this.cancelVolumeControlCheck();
     // the outputs offered as new entities stay until the zones are known again
     this.liveZones.clear();
     // #56 set all entities to unavailable if we are no longer paired with the Roon core

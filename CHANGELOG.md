@@ -17,6 +17,8 @@ _Changes in the next release_
 
 - Volume: the slider could exceed the volume limits set in Roon, and send values which are not a multiple of the volume step of the device ([#170](https://github.com/unfoldedcircle/integration-roon/issues/170)).
 - Volume: the shown volume jumped back to the comfort limit of Roon while changing the volume above it ([#171](https://github.com/unfoldedcircle/integration-roon/issues/171)).
+- A volume control which is added, removed or changed in the Roon audio settings after the setup is taken over. The Remote didn't show a volume control for outputs which had a fixed volume during the setup ([#173](https://github.com/unfoldedcircle/integration-roon/issues/173)).
+- Volume commands for an output without a volume control are ignored instead of returning an error, e.g. in the sequence of an activity.
 - Media browsing: items of an already loaded page could no longer be opened or played ("Bad request") after the next page of a long list was loaded.
 - Media browsing: another live radio station can be played from the same list, without opening the list again ([#150](https://github.com/unfoldedcircle/integration-roon/issues/150)).
 - Media browsing: tags can be played. The item "Play Tag" is hidden, like the play actions of albums and playlists ([#155](https://github.com/unfoldedcircle/integration-roon/issues/155)).
