@@ -64,6 +64,8 @@ function createPlayer(options: {
   const attributeUpdates: uc.EntityAttributes[] = [];
   const driver: RoonDriver = {
     roonPaired: true,
+    speakerGroups: undefined as never,
+    outputIdOfPlayer: () => undefined,
     roonTransport: transport,
     browseService: (options.browseService ?? null) as BrowseService | null,
     getDefaultZoneOutput: () => options.output,

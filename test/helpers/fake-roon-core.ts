@@ -78,6 +78,13 @@ interface BrowseLevel {
 
 type Handler = (socket: WebSocket, req: MooRequest) => void;
 
+/** The zones of a group change: they are reported in a single message. */
+class ZoneChange {
+  readonly removed: string[] = [];
+  readonly added: Zone[] = [];
+  readonly changed: Zone[] = [];
+}
+
 /** Create an output with a `number` volume control 0..100. */
 export function createOutput(id: string, name: string, overrides: Partial<Output> = {}): Output {
   return {
@@ -272,8 +279,15 @@ export class FakeRoonCore {
   private readonly browseSessions = new Map<string, BrowseLevel[]>();
   private levelCounter = 0;
   private groupCounter = 0;
-  /** The zones which were merged into a group, by output ID. Restored when the output is ungrouped. */
-  private readonly ungroupedZones = new Map<string, Zone>();
+  /** ID and name of the zone an output has when it is not grouped, by output ID. */
+  private readonly singleZones = new Map<string, Pick<Zone, "zone_id" | "display_name">>();
+  /** Time the playback is interrupted by a group change or a transfer. 0: not interrupted. */
+  interruptionMs = 0;
+  private readonly interruptions = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; nowPlaying: Zone["now_playing"] }
+  >();
+
   private readonly handlers = new Map<string, Handler>();
 
   constructor(
@@ -421,72 +435,184 @@ export class FakeRoonCore {
   }
 
   /**
-   * Group outputs: the zones of the outputs are removed and a zone with a new ID containing all outputs is added, in a
-   * single message. The group continues with the playback state of the first output.
+   * Group outputs like a real Core (recorded with 2.76):
+   * - Outputs are only added: the members which are not listed stay. Without a new output, nothing changes.
+   * - The first output is the primary, the new outputs are inserted after it.
+   * - An output which is in another group leaves that group.
+   * - Zones which become part of a new group are removed and a zone with a new ID is added, in a single message.
+   *
+   * @return The result of the request.
    */
-  groupOutputs(outputIds: string[]) {
-    const removed: string[] = [];
-    const outputs: Output[] = [];
-    let primary: Zone | undefined;
-    for (const outputId of outputIds) {
-      const zone = this.zone(outputId);
-      if (!zone) {
-        throw new Error(`Unknown output: ${outputId}`);
-      }
-      primary ??= zone;
-      if (!removed.includes(zone.zone_id)) {
-        removed.push(zone.zone_id);
-        for (const output of zone.outputs) {
-          if (!this.ungroupedZones.has(output.output_id)) {
-            this.ungroupedZones.set(output.output_id, structuredClone(zone));
-          }
-          outputs.push(output);
-        }
-      }
+  groupOutputs(outputIds: string[]): string {
+    if (outputIds.some((id) => !this.output(id))) {
+      return "OutputNotFound";
     }
-    if (!primary) {
-      return;
+    const target = this.zone(outputIds[0]);
+    const added = outputIds.filter((id) => this.zone(id) !== target).map((id) => this.output(id)!);
+    if (!target || added.length === 0) {
+      return "Success";
     }
-    const groupId = `1601group${++this.groupCounter}`;
-    const group: Zone = {
-      ...structuredClone(primary),
-      zone_id: groupId,
-      display_name: `${outputs[0]!.display_name} + ${outputs.length - 1}`,
-      outputs: outputs.map((o) => ({ ...o, zone_id: groupId }))
-    };
-    this.zones = this.zones.filter((z) => !removed.includes(z.zone_id));
-    this.zones.push(group);
-    this.notifyZones({ zones_removed: removed, zones_added: [group] });
+    const change = new ZoneChange();
+    this.endInterruption([target, ...added.map((o) => this.zone(o.output_id)!)]);
+    for (const zone of new Set(added.map((o) => this.zone(o.output_id)!))) {
+      this.removeFromZone(
+        zone,
+        added.filter((o) => zone.outputs.includes(o)),
+        change,
+        false
+      );
+    }
+
+    const first = this.output(outputIds[0])!;
+    const outputs = [first, ...added, ...target.outputs.filter((o) => o !== first)];
+    if (target.outputs.length === 1) {
+      const zone = { ...structuredClone(target), zone_id: `1601group${++this.groupCounter}` };
+      this.singleZones.set(first.output_id, { zone_id: target.zone_id, display_name: target.display_name });
+      change.removed.push(target.zone_id);
+      this.zones = this.zones.filter((z) => z !== target);
+      this.zones.push(zone);
+      change.added.push(zone);
+      this.setOutputs(zone, outputs);
+    } else {
+      change.changed.push(target);
+      this.setOutputs(target, outputs);
+    }
+    this.notifyChange(change);
+    return "Success";
   }
 
-  /** Ungroup outputs: the group is removed and the original zones are restored with their original IDs. */
-  ungroupOutputs(outputIds: string[]) {
-    const removed: string[] = [];
-    const added: Zone[] = [];
-    for (const outputId of outputIds) {
-      const group = this.zone(outputId);
-      if (!group || group.outputs.length < 2) {
-        continue;
+  /**
+   * Ungroup outputs like a real Core (recorded with 2.76):
+   * - Two or more remaining outputs stay grouped and continue the playback. The removed outputs are paused.
+   * - Otherwise the group is dissolved: the primary continues the playback, also if it was listed. The others are paused.
+   * - All outputs keep the queue. The zone of an ungrouped output has the same ID as before.
+   *
+   * @return The result of the request.
+   */
+  ungroupOutputs(outputIds: string[]): string {
+    if (outputIds.some((id) => !this.output(id))) {
+      return "OutputNotFound";
+    }
+    const change = new ZoneChange();
+    const groups = new Set(outputIds.map((id) => this.zone(id)!).filter((zone) => zone.outputs.length > 1));
+    this.endInterruption([...groups]);
+    for (const zone of groups) {
+      this.removeFromZone(
+        zone,
+        zone.outputs.filter((o) => outputIds.includes(o.output_id)),
+        change,
+        true
+      );
+    }
+    this.notifyChange(change);
+    return "Success";
+  }
+
+  /**
+   * Transfer the queue and playback of a zone like a real Core (recorded with 2.76): the target continues with the
+   * state of the source, the source is paused. Nothing happens within the same zone.
+   *
+   * @return The result of the request.
+   */
+  transferZone(from: string, to: string): string {
+    const source = this.zone(from);
+    const target = this.zone(to);
+    if (!source || !target) {
+      return "ZoneNotFound";
+    }
+    if (source !== target) {
+      this.endInterruption([source, target]);
+      target.now_playing = structuredClone(source.now_playing);
+      target.state = source.state;
+      source.state = source.state === "stopped" ? "stopped" : "paused";
+      const change = new ZoneChange();
+      change.changed.push(source, target);
+      this.notifyChange(change);
+    }
+    return "Success";
+  }
+
+  /**
+   * Remove outputs from a zone.
+   *
+   * @param keepQueue The removed outputs get their own zone with the queue of the group. Otherwise they are moved to
+   *        another group.
+   */
+  private removeFromZone(zone: Zone, removed: Output[], change: ZoneChange, keepQueue: boolean) {
+    const primary = zone.outputs[0]!;
+    const remaining = zone.outputs.filter((o) => !removed.includes(o));
+    const single = (output: Output, playing: boolean) => {
+      const own = this.singleZones.get(output.output_id) ?? { zone_id: `1601${output.output_id.slice(4)}` };
+      const copy: Zone = {
+        ...structuredClone(zone),
+        display_name: output.display_name,
+        ...own,
+        state: playing || zone.state !== "playing" ? zone.state : "paused"
+      };
+      this.setOutputs(copy, [output]);
+      this.zones.push(copy);
+      change.added.push(copy);
+    };
+    if (remaining.length > 1) {
+      this.setOutputs(zone, remaining);
+      change.changed.push(zone);
+    } else {
+      this.zones = this.zones.filter((z) => z !== zone);
+      change.removed.push(zone.zone_id);
+      if (zone.outputs.length === 1) {
+        this.singleZones.set(primary.output_id, { zone_id: zone.zone_id, display_name: zone.display_name });
       }
-      removed.push(group.zone_id);
-      this.zones = this.zones.filter((z) => z !== group);
-      for (const output of group.outputs) {
-        const original = this.ungroupedZones.get(output.output_id);
-        this.ungroupedZones.delete(output.output_id);
-        if (original) {
-          // volume and mute changes made while grouped are kept
-          const zone: Zone = {
-            ...original,
-            outputs: [{ ...output, zone_id: original.zone_id }]
-          };
-          this.zones.push(zone);
-          added.push(zone);
-        }
+      // the other output is paused if the primary was moved to another group
+      remaining.forEach((output) => single(output, output === primary || (!keepQueue && !removed.includes(primary))));
+    }
+    if (keepQueue) {
+      removed.forEach((output) => single(output, output === primary && remaining.length < 2));
+    }
+  }
+
+  private setOutputs(zone: Zone, outputs: Output[]) {
+    zone.outputs = outputs.map((o) => ({ ...o, zone_id: zone.zone_id }));
+    zone.display_name = outputs.length > 1 ? `${outputs[0]!.display_name} + ${outputs.length - 1}` : zone.display_name;
+  }
+
+  /** The playback stays paused if a zone is changed again while it is interrupted. */
+  private endInterruption(zones: Zone[]) {
+    for (const zone of zones) {
+      const interruption = this.interruptions.get(zone.outputs[0]!.output_id);
+      if (interruption) {
+        clearTimeout(interruption.timer);
+        this.interruptions.delete(zone.outputs[0]!.output_id);
+        zone.now_playing = interruption.nowPlaying;
+        zone.state = "paused";
       }
     }
-    if (removed.length > 0) {
-      this.notifyZones({ zones_removed: removed, zones_added: added });
+  }
+
+  /**
+   * Send a group change. With {@link interruptionMs}, the changed zones are reported as stopped first, and with their
+   * playback after that time.
+   */
+  private notifyChange(change: ZoneChange) {
+    const zones = [...change.added, ...change.changed];
+    const interrupted = this.interruptionMs > 0 ? zones.filter((zone) => zone.now_playing) : [];
+    for (const zone of interrupted) {
+      const { state, now_playing: nowPlaying } = zone;
+      const outputId = zone.outputs[0]!.output_id;
+      const timer = setTimeout(() => {
+        this.interruptions.delete(outputId);
+        zone.state = state;
+        zone.now_playing = nowPlaying;
+        this.notifyZones({ zones_changed: [zone] });
+      }, this.interruptionMs);
+      this.interruptions.set(outputId, { timer, nowPlaying });
+      zone.state = "stopped";
+      delete zone.now_playing;
     }
+    this.notifyZones({
+      ...(change.removed.length > 0 && { zones_removed: change.removed }),
+      ...(change.added.length > 0 && { zones_added: change.added }),
+      ...(change.changed.length > 0 && { zones_changed: change.changed })
+    });
   }
 
   /** Replace the handler of a request, e.g. to return an error. The name includes the service, see the constants. */
@@ -727,12 +853,14 @@ export class FakeRoonCore {
       this.complete(socket, req, "Success");
     });
     on(`${TRANSPORT}/group_outputs`, (socket, req) => {
-      this.groupOutputs(req.body.output_ids as string[]);
-      this.complete(socket, req, "Success");
+      this.complete(socket, req, this.groupOutputs(req.body.output_ids as string[]));
     });
     on(`${TRANSPORT}/ungroup_outputs`, (socket, req) => {
-      this.ungroupOutputs(req.body.output_ids as string[]);
-      this.complete(socket, req, "Success");
+      this.complete(socket, req, this.ungroupOutputs(req.body.output_ids as string[]));
+    });
+    on(`${TRANSPORT}/transfer_zone`, (socket, req) => {
+      const { from_zone_or_output_id: from, to_zone_or_output_id: to } = req.body;
+      this.complete(socket, req, this.transferZone(from as string, to as string));
     });
 
     // The queue subscription sends the current queue, then the changes. Only the first message is implemented.

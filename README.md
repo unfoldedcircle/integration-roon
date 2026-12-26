@@ -48,6 +48,24 @@ is represented by one entity per output: all of them show what the group is play
 - **Entity IDs**: entities created by earlier versions keep their ID, which is the ID of the Roon zone at setup time.
   New entities use the ID of their Roon output.
 
+## Speaker groups
+
+🚧 The speaker groups of the Integration API are in development, there is no support in the Remote user interface yet.
+
+Media-player entities can be grouped to play in sync, and take over the playback of another player. Groups can also be
+changed in the Roon apps at any time.
+
+- The first player of a group is the primary: a group plays its queue. All players keep a copy of the queue when they
+  leave the group.
+- Roon only groups outputs which use the same technology, e.g. RAAT or AirPlay. Playback can be transferred between all
+  outputs.
+- If the primary leaves a group of two, it continues to play and the other player is paused. In a larger group, the
+  remaining players continue and the primary is paused.
+- The playback is interrupted for one to two seconds by every change. This is how Roon works.
+- Roon has no group volume. The integration uses the volume of the loudest player which is switched on, and keeps the
+  balance between the players when it is changed. The setup option for the volume of a grouped zone is independent of
+  it: it only applies to the normal volume up / down and mute commands of a player.
+
 ## Play queue
 
 The media browser shows the play queue of the zone as its first entry, "Queue". The first item is the track which is

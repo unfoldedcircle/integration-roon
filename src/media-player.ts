@@ -36,6 +36,7 @@ import {
 } from "./volume.js";
 import { VolumeCoalescer } from "./volume-coalescer.js";
 import { MediaPositionTracker } from "./media-position.js";
+import { isGroupCommand, type SpeakerGroups } from "./speaker-groups.js";
 import { fetchQueue, playFromHere, type QueueItem } from "./roon-queue.js";
 
 const EXCLUDE_ITEMS = [
@@ -133,6 +134,10 @@ export interface RoonDriver {
   readonly roonPaired: boolean;
   readonly roonTransport: RoonApiTransport | null;
   readonly browseService: BrowseService | null;
+  /** Speaker groups and playback transfer. */
+  readonly speakerGroups: SpeakerGroups;
+  /** The output of a media player, or undefined if it isn't bound to an output. */
+  outputIdOfPlayer(entityId: string): string | undefined;
   getDefaultZoneOutput(zoneId: string): Output | undefined;
   /**
    * The other outputs in the zone of an entity, if its output is currently grouped with other outputs.
@@ -323,6 +328,10 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     }
 
     log.info("Command: %s %s", cmdId, params ? JSON.stringify(params) : "");
+
+    if (isGroupCommand(cmdId)) {
+      return await this.roonDriver.speakerGroups.command(this.roonDriver.outputIdOfPlayer(this.id), cmdId, params);
+    }
 
     try {
       switch (cmdId) {
