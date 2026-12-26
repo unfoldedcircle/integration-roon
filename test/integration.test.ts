@@ -21,6 +21,7 @@ import {
   tag
 } from "./helpers/fake-roon-core.js";
 import { RemoteClient } from "./helpers/remote-client.js";
+import { VOLUME_RECONCILE_DELAY_MS } from "../src/media-player.js";
 
 const LIVING = "1601living";
 const LIVING_OUT = "1701living";
@@ -357,6 +358,75 @@ test.serial("repeated volume steps are acknowledged at once and sent to Roon as 
     8
   );
   t.true(requests.every((r) => r.how === "relative_step" && r.output_id === LIVING_OUT));
+});
+
+test.serial(
+  "volume limits set in Roon: the slider stays within the limits, volume steps can exceed the comfort limit",
+  async (t) => {
+    const zones = defaultZones();
+    Object.assign(zones[0]!.outputs[0]!.volume!, { value: 5, hard_limit_max: 8, soft_limit: 6 });
+    const { core, remote } = await start(t, { zones });
+    // a real Core applies volume changes on a 500 ms tick
+    core.volumeDelayMs = 50;
+    const volume = async () => (await remote.entityStates())[LIVING]!.volume;
+    const settled = async (value: number) => {
+      await waitFor(() => core.output(LIVING_OUT)?.volume?.value === value);
+      await delay(VOLUME_RECONCILE_DELAY_MS + 100);
+    };
+    t.is(await volume(), 63);
+
+    let since = remote.events.length;
+    t.is(await remote.command(LIVING, "volume", { volume: 100 }), 200);
+    await settled(8);
+    t.is(await remote.command(LIVING, "volume", { volume: 50 }), 200);
+    await settled(4);
+    t.deepEqual(
+      core.requestsOf("change_volume").map((r) => r.body.value),
+      [8, 4]
+    );
+
+    // 4 -> 8: the comfort limit is 6, the shown value never jumps back
+    for (let i = 0; i < 5; i++) {
+      t.is(await remote.command(LIVING, "volume_up"), 200);
+    }
+    await settled(8);
+    const volumes = remote
+      .entityChanges(LIVING, since)
+      .map((a) => a.volume)
+      .filter((v) => v !== undefined);
+    t.deepEqual([...new Set(volumes)], [100, 50, 63, 75, 88]);
+    t.is(await volume(), 100);
+
+    // a volume above the limit, e.g. set on the device
+    since = remote.events.length;
+    core.changeZone(LIVING, (zone) => (zone.outputs[0]!.volume!.value = 10));
+    await delay(100);
+    t.deepEqual(remote.entityChanges(LIVING, since), []);
+  }
+);
+
+test.serial("volume control with 0.1 dB steps and limits: the slider sends valid values", async (t) => {
+  const zones = defaultZones();
+  Object.assign(zones[0]!.outputs[0]!.volume!, {
+    min: -99.9,
+    max: -10,
+    value: -42.5,
+    step: 0.1,
+    hard_limit_min: -50,
+    hard_limit_max: -10,
+    soft_limit: -25
+  });
+  const { core, remote } = await start(t, { zones });
+  for (const volume of [0, 33, 50, 100]) {
+    const since = remote.events.length;
+    t.is(await remote.command(LIVING, "volume", { volume }), 200);
+    await remote.waitForAttributes(LIVING, (a) => a.volume === volume, { since });
+    await delay(50);
+  }
+  t.deepEqual(
+    core.requestsOf("change_volume").map((r) => r.body.value),
+    [-50, -36.8, -30, -10]
+  );
 });
 
 test.serial("on and off use the standby control of the output, or play and stop without one", async (t) => {
