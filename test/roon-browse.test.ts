@@ -11,13 +11,14 @@ import type {
   RoonBrowseCallback,
   RoonLoadCallback
 } from "node-roon-api-browse";
-import { type BrowseAndLoadResult, BrowseService, PATH_SESSION_KEY } from "../src/roon-browse.js";
+import { type BrowseAndLoadResult, BrowseService, BrowseState, PATH_SESSION_KEY } from "../src/roon-browse.js";
 import { parseSearchMediaType, RoonMediaPlayer, searchMediaType, type RoonDriver } from "../src/media-player.js";
 import { splitMediaPath } from "../src/util.js";
 
 const NO_ERROR: string | false = false;
 const INVALID_ITEM_KEY: string | false = "InvalidItemKey";
 const INVALID_LEVEL: string | false = "InvalidLevel";
+const SESSION_NOT_FOUND: string | false = "SessionNotFound";
 
 // --- Fake stateful Roon browse API ----------------------------------------------------------------------------------
 
@@ -103,6 +104,7 @@ class FakeRoonBrowse {
   }
 
   browse(opts: RoonApiBrowseOptions, cb: RoonBrowseCallback) {
+    const isNew = !this.sessions.has(`${opts.hierarchy}|${opts.multi_session_key ?? ""}`);
     const [name, session] = this.session(opts.hierarchy, opts.multi_session_key);
     this.requests.push({ type: "browse", session: name });
     if (opts.item_key && this.hangOn.has(opts.item_key)) {
@@ -118,7 +120,8 @@ class FakeRoonBrowse {
             this.searchResult ? this.searchResult(opts.input) : [1, 2, 3].map((i) => playable(`${opts.input} ${i}`))
           );
         }
-      } else if (opts.item_key) {
+      } else if (opts.item_key && !isNew) {
+        // observed with Roon Core 2.76: the item key is ignored if the session doesn't exist, the root list is returned
         const entry = session.keys.get(opts.item_key);
         const levelIndex = entry ? session.stack.indexOf(entry.level) : -1;
         if (!entry || levelIndex < 0) {
@@ -153,6 +156,12 @@ class FakeRoonBrowse {
   }
 
   load(opts: RoonApiBrowseLoadOptions, cb: RoonLoadCallback) {
+    const requested = `${opts.hierarchy}|${opts.multi_session_key ?? ""}`;
+    if (!this.sessions.has(requested)) {
+      this.requests.push({ type: "load", session: requested });
+      setTimeout(() => cb(SESSION_NOT_FOUND, undefined as unknown as RoonApiBrowseLoadResponse), this.delayMs);
+      return;
+    }
     const [name, session] = this.session(opts.hierarchy, opts.multi_session_key);
     this.requests.push({ type: "load", session: name });
     setTimeout(() => {
@@ -190,8 +199,8 @@ class FakeRoonBrowse {
   }
 }
 
-function createService(fake: FakeRoonBrowse, timeoutMs?: number): BrowseService {
-  return new BrowseService(fake as unknown as RoonApiBrowse, { scale: "fit" }, "127.0.0.1", 9330, timeoutMs);
+function createService(fake: FakeRoonBrowse, timeoutMs?: number, state?: BrowseState): BrowseService {
+  return new BrowseService(fake as unknown as RoonApiBrowse, { scale: "fit" }, "127.0.0.1", 9330, timeoutMs, state);
 }
 
 function createPlayer(browseService: BrowseService): RoonMediaPlayer {
@@ -404,6 +413,78 @@ async function openStations(tree = PAGED_TREE) {
   const listId = childId(await browsePage(player, undefined), "My Live Radio");
   return { fake, service, player, listId };
 }
+
+test("reconnect: items of all pages and stations stay usable", async (t) => {
+  const fake = new FakeRoonBrowse(1, PAGED_TREE);
+  const state = new BrowseState();
+  const connect = () => {
+    const service = createService(fake, undefined, state);
+    return { service, player: createPlayer(service) };
+  };
+  let { service, player } = connect();
+  const root = await browsePage(player, undefined);
+  const artists = childId(await browsePage(player, childId(root, "Library")), "Artists");
+  const page1 = await browsePage(player, artists, 1);
+
+  ({ service, player } = connect());
+  const page2 = await browsePage(player, artists, 2);
+  t.deepEqual(titlesOf(page2), ARTISTS.slice(20, 40));
+  t.deepEqual(titlesOf(await browsePage(player, childId(page1, "Artist 3"))), ["Album of Artist 3"]);
+
+  const stations = await browsePage(player, childId(root, "My Live Radio"));
+  t.is(await service.playItemById("zone-1", childId(stations, "Radio Artist 1")!), uc.StatusCodes.Ok);
+  ({ service, player } = connect());
+  t.is(await service.playItemById("zone-1", childId(stations, "Radio Artist 2")!), uc.StatusCodes.Ok);
+  t.deepEqual(
+    fake.executed.map((e) => e.title),
+    ["Radio Artist 1", "Radio Artist 2"]
+  );
+});
+
+test("reconnect: the browse session is only checked once, and not if it was opened in this connection", async (t) => {
+  const fake = new FakeRoonBrowse(1, PAGED_TREE);
+  const root = await browsePage(createPlayer(createService(fake)), undefined);
+  const requests = async (action: () => Promise<unknown>) => {
+    const before = fake.requests.length;
+    await action();
+    return fake.requests.slice(before).map((r) => r.type);
+  };
+  const player = createPlayer(createService(fake));
+  const library = childId(root, "Library");
+  t.deepEqual(await requests(() => browsePage(player, library)), ["load", "browse", "load"]);
+  t.deepEqual(await requests(() => browsePage(player, library)), ["browse", "load"]);
+  const other = createPlayer(createService(fake));
+  t.deepEqual(await requests(() => browsePage(other, undefined)), ["browse", "load"]);
+});
+
+test("a lost browse session, e.g. after a restart of the Core: item keys are rejected", async (t) => {
+  const fake = new FakeRoonBrowse(1, PAGED_TREE);
+  const state = new BrowseState();
+  const before = createPlayer(createService(fake, undefined, state));
+  const root = await browsePage(before, undefined);
+  const stationsId = childId(root, "My Live Radio");
+  const stations = await browsePage(before, stationsId);
+
+  fake.sessions.clear();
+  const service = createService(fake, undefined, state);
+  const player = createPlayer(service);
+  // Roon would return the root list, like for a started radio station
+  t.is(await service.playItemById("zone-1", childId(stations, "Radio Artist 1")!), uc.StatusCodes.BadRequest);
+  t.is(
+    await player.browse({ media_id: stationsId, stable_ids: false, paging: new uc.Paging(1, 20) }),
+    uc.StatusCodes.BadRequest
+  );
+  t.is(
+    await player.browse({ media_id: stationsId, stable_ids: false, paging: new uc.Paging(2, 20) }),
+    uc.StatusCodes.BadRequest
+  );
+  t.is(fake.executed.length, 0);
+
+  // browsing from the root works again
+  const again = await browsePage(player, childId(await browsePage(player, undefined), "My Live Radio"));
+  t.is(await service.playItemById("zone-1", childId(again, "Radio Artist 1")!), uc.StatusCodes.Ok);
+  t.is(fake.executed.length, 1);
+});
 
 test("playItemById: the play actions of a tag have no hint", async (t) => {
   const playTag = list("Play Tag", [{ title: "Shuffle" }, { title: "Start Radio" }], "action_list");

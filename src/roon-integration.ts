@@ -22,7 +22,7 @@ import type {
   SubscribeZoneSubscribed
 } from "node-roon-api-transport";
 import { forEachSafe } from "./crash-guards.js";
-import { BrowseService } from "./roon-browse.js";
+import { BrowseService, BrowseState } from "./roon-browse.js";
 import Config from "./config.js";
 import Settings, { VOLUME_STEP_AUTO } from "./settings.js";
 import {
@@ -106,6 +106,8 @@ export default class RoonDriver implements RoonDriverInterface {
   private roonCore: Core | null = null;
   public roonTransport: RoonApiTransport | null = null;
   public browseService: BrowseService | null = null;
+  /** The browse state of the last paired Roon Core: it is still valid after a reconnect. */
+  private browseState: { coreId: string; state: BrowseState } | undefined;
   public roonPaired = false;
   private config: Config;
   private settings: Settings;
@@ -1038,11 +1040,16 @@ export default class RoonDriver implements RoonDriverInterface {
     this.roonTransport = core.services.RoonApiTransport as RoonApiTransport;
     const browseApi = core.services.RoonApiBrowse as RoonApiBrowse;
 
+    if (this.browseState?.coreId !== core.core_id) {
+      this.browseState = { coreId: core.core_id, state: new BrowseState() };
+    }
     this.browseService = new BrowseService(
       browseApi,
       RoonDriver.imageConfig,
       this.roonCore.moo.transport.host,
-      +this.roonCore.moo.transport.port
+      +this.roonCore.moo.transport.port,
+      undefined,
+      this.browseState.state
     );
 
     log.info(`Roon Core paired: ${core.core_id} ${core.display_name} ${core.display_version}`);

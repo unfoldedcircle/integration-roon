@@ -798,6 +798,40 @@ test.serial("media browsing: tags can be played by item key and by path", async 
   );
 });
 
+test.serial("media browsing: loaded items after a reconnect and after a restart of the Core", async (t) => {
+  const { core, remote } = await start(t);
+  const radio = core.library.children!.find((c) => c.title === "My Live Radio")!;
+  radio.children = Array.from({ length: 45 }, (_, i) => ({ title: `Station ${i + 1}`, hint: "action" as const }));
+  const request = (mediaId?: string, page = 1) =>
+    remote.request("browse_media", { entity_id: LIVING, media_id: mediaId, paging: { page, limit: 20 } });
+  const browse = async (mediaId?: string, page = 1) =>
+    (await request(mediaId, page)).msg_data.media.items as Record<string, string>[];
+  const play = (item: Record<string, string>) =>
+    remote.command(LIVING, "play_media", { media_id: item.media_id, media_type: item.media_type });
+  const reconnect = async (disconnect: () => void) => {
+    const since = remote.events.length;
+    disconnect();
+    await remote.waitForState(LIVING, "UNAVAILABLE", { since });
+    await remote.waitForAttributes(LIVING, (a) => a.state !== "UNAVAILABLE", { since: remote.events.length });
+  };
+
+  const listId = (await browse()).find((i) => i.title === "My Live Radio")!.media_id;
+  const page1 = await browse(listId);
+  await reconnect(() => core.dropConnections());
+  const page2 = await browse(listId, 2);
+  t.is(await play(page1[2]!), 200);
+  t.is(await play(page2[2]!), 200);
+  t.deepEqual(
+    core.played.map((p) => p.path.at(-1)),
+    ["Station 3", "Station 23"]
+  );
+
+  await reconnect(() => core.simulateRestart());
+  t.is(await play(page1[3]!), 400);
+  t.is((await request(listId, 2)).code, 400);
+  t.is(core.played.length, 2);
+});
+
 test.serial("the play queue can be browsed and playback continued from a queue item", async (t) => {
   const { core, remote } = await start(t);
   core.queues.set(LIVING, [

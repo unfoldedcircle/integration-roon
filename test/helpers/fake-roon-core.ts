@@ -340,6 +340,13 @@ export class FakeRoonCore {
     this.server?.clients.forEach((socket) => socket.terminate());
   }
 
+  /** The Core is restarted: the connections and the browse sessions are lost. The item keys start again. */
+  simulateRestart() {
+    this.browseSessions.clear();
+    this.levelCounter = 0;
+    this.dropConnections();
+  }
+
   /** The user enables the extension in Roon: answers pending registrations. */
   authorize() {
     this.authorized = true;
@@ -852,6 +859,9 @@ export class FakeRoonCore {
       this.pushLevel(session, this.rootNode(body));
     } else if (typeof body.pop_levels === "number") {
       session.length = Math.max(1, session.length - body.pop_levels);
+    } else if (session.length === 0) {
+      // a new session: the root list is returned, also for an item key, which is ignored
+      this.pushLevel(session, this.rootNode(body));
     } else if (typeof body.item_key === "string") {
       // An item key is only valid in the session and for the level it was returned from.
       const [levelId, index] = body.item_key.split(":").map(Number);
@@ -879,8 +889,6 @@ export class FakeRoonCore {
       } else {
         this.pushLevel(session, node);
       }
-    } else if (session.length === 0) {
-      this.pushLevel(session, this.rootNode(body));
     }
 
     this.complete(socket, req, "Success", { action: "list", list: this.listOf(session) });
@@ -889,6 +897,10 @@ export class FakeRoonCore {
   private handleLoad(socket: WebSocket, req: MooRequest) {
     const body = req.body;
     const session = this.session(body);
+    if (session.length === 0) {
+      this.complete(socket, req, "SessionNotFound");
+      return;
+    }
     const levelIndex = typeof body.level === "number" ? body.level : session.length - 1;
     const level = session[levelIndex];
     if (!level) {
