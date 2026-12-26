@@ -1,5 +1,5 @@
 /**
- * Media classes of a Roon search.
+ * Media classes of a Roon search, and the browse sessions of the entities.
  *
  * Kept in a module without imports: it is used by the browse service and for the entity attributes.
  *
@@ -22,11 +22,16 @@ export const SEARCH_CATEGORIES: Readonly<Record<string, string>> = {
 };
 
 /**
- * The browse session of a search limited to a media class.
+ * The key of the Roon browse session (`multi_session_key`) for the items returned to a media-player entity.
  *
- * Item keys of a search result are only valid until another category of the search is opened. Each media class has its
- * own session, so the results of several classes stay usable for browsing and playback.
+ * Item keys are only valid as long as their list is open, and opening the root or another list closes lists of the
+ * same session. With its own session, an entity can't close the lists which are shown for another entity. Roon
+ * separates the hierarchies, so the same key can be used for browsing and searching.
+ *
+ * @param entityId The media-player entity.
+ * @param mediaClass The media class of a search limited to a media class. Each class has its own session, so the
+ *                   results of several classes stay usable for browsing and playback.
  */
-export function searchSessionKey(mediaClass: string): string {
-  return `uc-search-${mediaClass}`;
+export function browseSessionKey(entityId: string, mediaClass?: string): string {
+  return mediaClass ? `uc-${entityId}-${mediaClass}` : `uc-${entityId}`;
 }

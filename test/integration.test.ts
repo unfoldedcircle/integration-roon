@@ -832,6 +832,37 @@ test.serial("media browsing: loaded items after a reconnect and after a restart 
   t.is(core.played.length, 2);
 });
 
+test.serial("media browsing: two Remotes can browse with different entities at the same time", async (t) => {
+  const { core, driver, remote } = await start(t);
+  const second = await RemoteClient.connectAndSubscribe(driver.port, [KITCHEN]);
+  t.teardown(() => second.close());
+  const browse = async (client: RemoteClient, entityId: string, item?: Record<string, string>) => {
+    const response = await client.request("browse_media", {
+      entity_id: entityId,
+      media_id: item?.media_id,
+      media_type: item?.media_type,
+      paging: { page: 1, limit: 20 }
+    });
+    t.is(response.code, 200);
+    return response.msg_data.media.items as Record<string, string>[];
+  };
+  const find = (items: Record<string, string>[], title: string) => items.find((i) => i.title === title)!;
+  const play = (client: RemoteClient, entityId: string, item: Record<string, string>) =>
+    client.command(entityId, "play_media", { media_id: item.media_id, media_type: item.media_type });
+
+  const library = await browse(remote, LIVING, find(await browse(remote, LIVING), "Library"));
+  const tracks = await browse(remote, LIVING, find(library, "Tracks"));
+  const stations = await browse(second, KITCHEN, find(await browse(second, KITCHEN), "My Live Radio"));
+
+  t.is(await play(remote, LIVING, find(tracks, "Thunderstruck")), 200);
+  t.is(await play(second, KITCHEN, find(stations, "BBC Radio 4")), 200);
+  t.is(await play(remote, LIVING, find(tracks, "Heart of Gold")), 200);
+  t.deepEqual(
+    core.played.map((p) => p.path.at(p.path.at(-1) === "Play Now" ? -2 : -1)),
+    ["Thunderstruck", "BBC Radio 4", "Heart of Gold"]
+  );
+});
+
 test.serial("the play queue can be browsed and playback continued from a queue item", async (t) => {
   const { core, remote } = await start(t);
   core.queues.set(LIVING, [

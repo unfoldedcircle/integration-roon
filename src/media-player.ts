@@ -14,7 +14,7 @@ import type { ControlAction, LoopSetting, Output, SourceControl, Volume } from "
 import RoonApiTransport from "node-roon-api-transport";
 import type { Item, RoonApiBrowseHierarchy, RoonApiBrowseOptions } from "node-roon-api-browse";
 import type { BrowseAndLoadResult, BrowseService } from "./roon-browse.js";
-import { SEARCH_CATEGORIES, searchSessionKey } from "./search-categories.js";
+import { browseSessionKey, SEARCH_CATEGORIES } from "./search-categories.js";
 import {
   createMediaPath,
   mapRoonErrorToStatusCode,
@@ -80,22 +80,23 @@ export function searchMediaType(mediaClass: string): MediaContentType {
 }
 
 /**
- * Get the Roon browse session for a media item from its media type.
+ * Get the search a media item was returned from, from its media type.
  *
  * @param mediaType The media type of the item, as returned in a browse or search result.
  * @return `undefined` if the item doesn't come from a search. Otherwise, the media type to use for child items, and
- *         the `multi_session_key` of the search session, which is `undefined` for a search without a media class.
+ *         the media class of the search, which is `undefined` for a search without a media class. Both are required
+ *         for the browse session, see {@link browseSessionKey}.
  */
 export function parseSearchMediaType(
   mediaType: unknown
-): { mediaType: MediaContentType; multiSessionKey: string | undefined } | undefined {
+): { mediaType: MediaContentType; mediaClass: string | undefined } | undefined {
   if (mediaType === SEARCH_MEDIA_TYPE) {
-    return { mediaType: SEARCH_MEDIA_TYPE, multiSessionKey: undefined };
+    return { mediaType: SEARCH_MEDIA_TYPE, mediaClass: undefined };
   }
   if (typeof mediaType === "string" && mediaType.startsWith(SEARCH_CLASS_MEDIA_TYPE_PREFIX)) {
     const mediaClass = mediaType.substring(SEARCH_CLASS_MEDIA_TYPE_PREFIX.length);
     if (mediaClass in SEARCH_CATEGORIES) {
-      return { mediaType, multiSessionKey: searchSessionKey(mediaClass) };
+      return { mediaType, mediaClass };
     }
   }
   return undefined;
@@ -410,7 +411,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
               this.zoneOrOutputId,
               itemKey,
               hierarchy,
-              searchItem?.multiSessionKey
+              browseSessionKey(this.id, searchItem?.mediaClass)
             );
           } else {
             // media_id is a path matching the Roon menu structure
@@ -504,7 +505,8 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       const result = await this.roonDriver.browseService.fullTextSearch(
         search.query,
         search.paging.offset,
-        search.paging.limit
+        search.paging.limit,
+        { multiSessionKey: browseSessionKey(this.id) }
       );
       if (typeof result === "number") {
         return result;
@@ -570,7 +572,9 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
 
     for (const mediaClass of mediaClasses) {
       // also query a category if the page is already complete: its number of results is part of the total count
-      const result = await browseService.searchCategory(search.query, mediaClass, offset, remaining);
+      const result = await browseService.searchCategory(search.query, mediaClass, offset, remaining, {
+        multiSessionKey: browseSessionKey(this.id, mediaClass)
+      });
       if (typeof result === "number") {
         return result;
       }
@@ -639,7 +643,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     const searchItem = parseSearchMediaType(options.media_type);
     const hierarchy: RoonApiBrowseHierarchy = searchItem ? "search" : "browse";
     const mediaTypeOverride = searchItem?.mediaType;
-    const multiSessionKey = searchItem?.multiSessionKey;
+    const multiSessionKey = browseSessionKey(this.id, searchItem?.mediaClass);
 
     if (!options.media_id) {
       // Reset browse stack to root

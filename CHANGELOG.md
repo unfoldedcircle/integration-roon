@@ -16,6 +16,7 @@ _Changes in the next release_
 - Media browsing: tags can be played. The item "Play Tag" is hidden, like the play actions of albums and playlists ([#155](https://github.com/unfoldedcircle/integration-roon/issues/155)).
 - Media browsing: items of already loaded pages stay usable after a reconnect to the Roon Core, e.g. after standby ([#151](https://github.com/unfoldedcircle/integration-roon/issues/151)).
 - Media browsing: playing an item which was loaded before a restart of the Roon Core returned success without playing anything ([#151](https://github.com/unfoldedcircle/integration-roon/issues/151)).
+- Media browsing: browsing or searching with one media-player entity no longer closes the lists shown for another entity ([#152](https://github.com/unfoldedcircle/integration-roon/issues/152)).
 
 ---
 

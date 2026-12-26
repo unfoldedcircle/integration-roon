@@ -13,6 +13,7 @@ import type {
 } from "node-roon-api-browse";
 import { type BrowseAndLoadResult, BrowseService, BrowseState, PATH_SESSION_KEY } from "../src/roon-browse.js";
 import { parseSearchMediaType, RoonMediaPlayer, searchMediaType, type RoonDriver } from "../src/media-player.js";
+import { browseSessionKey } from "../src/search-categories.js";
 import { splitMediaPath } from "../src/util.js";
 
 const NO_ERROR: string | false = false;
@@ -203,7 +204,7 @@ function createService(fake: FakeRoonBrowse, timeoutMs?: number, state?: BrowseS
   return new BrowseService(fake as unknown as RoonApiBrowse, { scale: "fit" }, "127.0.0.1", 9330, timeoutMs, state);
 }
 
-function createPlayer(browseService: BrowseService): RoonMediaPlayer {
+function createPlayer(browseService: BrowseService, entityId = "zone-1"): RoonMediaPlayer {
   const driver: RoonDriver = {
     roonPaired: true,
     roonTransport: null,
@@ -214,8 +215,12 @@ function createPlayer(browseService: BrowseService): RoonMediaPlayer {
     setEntityState: () => {},
     updateEntityAttributes: () => {}
   };
-  return new RoonMediaPlayer("zone-1", "Living Room", {}, driver);
+  return new RoonMediaPlayer(entityId, "Living Room", {}, driver);
 }
+
+/** Play an item which was returned to the player of {@link createPlayer} by browsing. */
+const playShown = (service: BrowseService, mediaId: string) =>
+  service.playItemById("zone-1", mediaId, "browse", browseSessionKey("zone-1"));
 
 const CHILDREN: Record<string, string[]> = {
   Library: ["Albums", "Artists"],
@@ -359,7 +364,7 @@ test("paging: an item of a previous page can be played after loading the next pa
   const page1 = await browsePage(player, listId, 1);
   await browsePage(player, listId, 2);
 
-  t.is(await service.playItemById("zone-1", childId(page1, "Album of Artist 5")!), uc.StatusCodes.Ok);
+  t.is(await playShown(service, childId(page1, "Album of Artist 5")!), uc.StatusCodes.Ok);
   t.is(fake.executed.length, 1);
 
   // and the list can be continued after playing
@@ -373,8 +378,7 @@ test("paging: items of all pages stay usable after playing a track of the list",
   const { fake, service, player, listId } = await openLibraryList("Tracks");
   const page1 = await browsePage(player, listId, 1);
   const page2 = await browsePage(player, listId, 2);
-  const play = (media: uc.BrowseMediaItem, artist: string) =>
-    service.playItemById("zone-1", childId(media, `Track of ${artist}`)!);
+  const play = (media: uc.BrowseMediaItem, artist: string) => playShown(service, childId(media, `Track of ${artist}`)!);
 
   // the play action returns to the track list, which is still open
   t.is(await play(page1, "Artist 5"), uc.StatusCodes.Ok);
@@ -394,10 +398,7 @@ test("paging: the list below the root is opened again after playing a live radio
   const player = createPlayer(createService(new FakeRoonBrowse(1, PAGED_TREE)));
   const listId = childId(await browsePage(player, undefined), "My Live Radio");
   const page1 = await browsePage(player, listId, 1);
-  t.is(
-    await player["roonDriver"].browseService!.playItemById("zone-1", childId(page1, "Radio Artist 5")!),
-    uc.StatusCodes.Ok
-  );
+  t.is(await playShown(player["roonDriver"].browseService!, childId(page1, "Radio Artist 5")!), uc.StatusCodes.Ok);
   // playing a station closes the station list
   const page2 = await browsePage(player, listId, 2);
   t.deepEqual(
@@ -432,9 +433,9 @@ test("reconnect: items of all pages and stations stay usable", async (t) => {
   t.deepEqual(titlesOf(await browsePage(player, childId(page1, "Artist 3"))), ["Album of Artist 3"]);
 
   const stations = await browsePage(player, childId(root, "My Live Radio"));
-  t.is(await service.playItemById("zone-1", childId(stations, "Radio Artist 1")!), uc.StatusCodes.Ok);
+  t.is(await playShown(service, childId(stations, "Radio Artist 1")!), uc.StatusCodes.Ok);
   ({ service, player } = connect());
-  t.is(await service.playItemById("zone-1", childId(stations, "Radio Artist 2")!), uc.StatusCodes.Ok);
+  t.is(await playShown(service, childId(stations, "Radio Artist 2")!), uc.StatusCodes.Ok);
   t.deepEqual(
     fake.executed.map((e) => e.title),
     ["Radio Artist 1", "Radio Artist 2"]
@@ -469,7 +470,7 @@ test("a lost browse session, e.g. after a restart of the Core: item keys are rej
   const service = createService(fake, undefined, state);
   const player = createPlayer(service);
   // Roon would return the root list, like for a started radio station
-  t.is(await service.playItemById("zone-1", childId(stations, "Radio Artist 1")!), uc.StatusCodes.BadRequest);
+  t.is(await playShown(service, childId(stations, "Radio Artist 1")!), uc.StatusCodes.BadRequest);
   t.is(
     await player.browse({ media_id: stationsId, stable_ids: false, paging: new uc.Paging(1, 20) }),
     uc.StatusCodes.BadRequest
@@ -482,8 +483,58 @@ test("a lost browse session, e.g. after a restart of the Core: item keys are rej
 
   // browsing from the root works again
   const again = await browsePage(player, childId(await browsePage(player, undefined), "My Live Radio"));
-  t.is(await service.playItemById("zone-1", childId(again, "Radio Artist 1")!), uc.StatusCodes.Ok);
+  t.is(await playShown(service, childId(again, "Radio Artist 1")!), uc.StatusCodes.Ok);
   t.is(fake.executed.length, 1);
+});
+
+test("entities: browsing with one entity keeps the lists of another entity open", async (t) => {
+  const { service, player, listId } = await openLibraryList("Artists");
+  const page1 = await browsePage(player, listId, 1);
+
+  const other = createPlayer(service, "zone-2");
+  const otherRoot = await browsePage(other, undefined);
+  const otherPage = await browsePage(other, childId(otherRoot, "My Live Radio"));
+
+  const page2 = await browsePage(player, listId, 2);
+  t.deepEqual(titlesOf(page2), ARTISTS.slice(20, 40));
+  t.deepEqual(titlesOf(await browsePage(player, childId(page1, "Artist 3"))), ["Album of Artist 3"]);
+  t.is(
+    await service.playItemById("zone-2", childId(otherPage, "Radio Artist 3")!, "browse", browseSessionKey("zone-2")),
+    uc.StatusCodes.Ok
+  );
+  t.deepEqual(titlesOf(await browsePage(player, childId(page2, "Artist 25"))), ["Album of Artist 25"]);
+});
+
+test("entities: searching with one entity keeps the search results of another entity", async (t) => {
+  const service = createService(new FakeRoonBrowse(1));
+  const player = createPlayer(service);
+  const query = (p: RoonMediaPlayer, text: string) =>
+    p.search({ query: text, paging: new uc.Paging(1, 10) }) as Promise<uc.SearchResult>;
+  const first = (await query(player, "love")).media[1]!;
+  await query(createPlayer(service, "zone-2"), "blue");
+  const opened = await player.browse({
+    media_id: first.media_id,
+    media_type: first.media_type,
+    paging: new uc.Paging(1, 10)
+  });
+  t.is((opened as uc.BrowseResult).media?.title, "love 2");
+});
+
+test("entities: an item of another entity is rejected, also if the entity was never used for browsing", async (t) => {
+  const { fake, service, player } = await openStations();
+  const stations = await browsePage(player, childId(await browsePage(player, undefined), "My Live Radio"));
+  const station = childId(stations, "Radio Artist 1")!;
+  const play = () => service.playItemById("zone-2", station, "browse", browseSessionKey("zone-2"));
+  // Roon would return the root list, like for a started radio station
+  t.is(await play(), uc.StatusCodes.BadRequest);
+  const other = createPlayer(service, "zone-2");
+  t.is(
+    await other.browse({ media_id: station, stable_ids: false, paging: new uc.Paging(1, 20) }),
+    uc.StatusCodes.BadRequest
+  );
+  await browsePage(other, undefined);
+  t.is(await play(), uc.StatusCodes.BadRequest);
+  t.is(fake.executed.length, 0);
 });
 
 test("playItemById: the play actions of a tag have no hint", async (t) => {
@@ -518,8 +569,7 @@ test("live radio: other stations of all loaded pages can be played after playing
   const { fake, service, player, listId } = await openStations();
   const page1 = await browsePage(player, listId, 1);
   const page2 = await browsePage(player, listId, 2);
-  const play = (media: uc.BrowseMediaItem, artist: string) =>
-    service.playItemById("zone-1", childId(media, `Radio ${artist}`)!);
+  const play = (media: uc.BrowseMediaItem, artist: string) => playShown(service, childId(media, `Radio ${artist}`)!);
 
   t.is(await play(page1, "Artist 5"), uc.StatusCodes.Ok);
   // playing a station closed the list: the item keys shown on the Remote are no longer valid
@@ -540,12 +590,12 @@ test("live radio: a station which moved in the list is found by its title, a rem
   const stations = ["A", "B", "C"].map((name) => station(`Radio ${name}`));
   const { fake, service, player, listId } = await openStations(list("Explore", [list("My Live Radio", stations)]));
   const page = await browsePage(player, listId);
-  t.is(await service.playItemById("zone-1", childId(page, "Radio A")!), uc.StatusCodes.Ok);
+  t.is(await playShown(service, childId(page, "Radio A")!), uc.StatusCodes.Ok);
 
   // station B is removed in Roon
   stations.splice(1, 1);
-  t.is(await service.playItemById("zone-1", childId(page, "Radio C")!), uc.StatusCodes.Ok);
-  t.is(await service.playItemById("zone-1", childId(page, "Radio B")!), uc.StatusCodes.BadRequest);
+  t.is(await playShown(service, childId(page, "Radio C")!), uc.StatusCodes.Ok);
+  t.is(await playShown(service, childId(page, "Radio B")!), uc.StatusCodes.BadRequest);
   t.deepEqual(
     fake.executed.map((e) => e.title),
     ["Radio A", "Radio C"]
@@ -556,8 +606,8 @@ test("live radio: stations with the same title are told apart by their position"
   const stations = ["Radio X", "Radio A", "Radio A"].map((title) => station(title));
   const { fake, service, player, listId } = await openStations(list("Explore", [list("My Live Radio", stations)]));
   const { items } = await browsePage(player, listId);
-  t.is(await service.playItemById("zone-1", items![0]!.media_id!), uc.StatusCodes.Ok);
-  t.is(await service.playItemById("zone-1", items![2]!.media_id!), uc.StatusCodes.Ok);
+  t.is(await playShown(service, items![0]!.media_id!), uc.StatusCodes.Ok);
+  t.is(await playShown(service, items![2]!.media_id!), uc.StatusCodes.Ok);
   t.is(fake.executedNodes.at(-1), stations[2]);
 });
 
@@ -565,7 +615,7 @@ test("live radio: a station can't be played after the root was opened again", as
   const { fake, service, player, listId } = await openStations();
   const page = await browsePage(player, listId);
   await browsePage(player, undefined);
-  t.is(await service.playItemById("zone-1", childId(page, "Radio Artist 1")!), uc.StatusCodes.BadRequest);
+  t.is(await playShown(service, childId(page, "Radio Artist 1")!), uc.StatusCodes.BadRequest);
   t.is(fake.executed.length, 0);
 });
 
@@ -627,7 +677,7 @@ test("paging: the first page always opens the list again to show its current con
   );
 });
 
-test("path operations use a dedicated session and keep the default session intact", async (t) => {
+test("path operations use a dedicated session and keep the session of the entity intact", async (t) => {
   const fake = new FakeRoonBrowse();
   const service = createService(fake);
   const player = createPlayer(service);
@@ -667,8 +717,8 @@ test("path operations use a dedicated session and keep the default session intac
   const pathSession = `browse|${PATH_SESSION_KEY}`;
   t.deepEqual(fake.executed, [{ session: pathSession, zone: "zone-1", title: "Queue" }]);
   // the default session never received a path request
-  const defaultRequests = fake.requests.filter((r) => r.session === "browse|").length;
-  t.is(defaultRequests, 3 * 2); // browse + load for: root, Library, Albums
+  const entityRequests = fake.requests.filter((r) => r.session === "browse|uc-zone-1").length;
+  t.is(entityRequests, 3 * 2); // browse + load for: root, Library, Albums
 });
 
 test("playItemByPath: a path ending at an action (live radio station) starts playback and returns Ok", async (t) => {
@@ -1037,11 +1087,11 @@ const search = async (player: RoonMediaPlayer, mediaClasses: string[] | undefine
     paging: new uc.Paging(page, limit)
   })) as uc.SearchResult;
 
-test("parseSearchMediaType: search items carry their browse session in the media type", (t) => {
-  t.deepEqual(parseSearchMediaType("search"), { mediaType: "search", multiSessionKey: undefined });
+test("parseSearchMediaType: search items carry the media class of the search in the media type", (t) => {
+  t.deepEqual(parseSearchMediaType("search"), { mediaType: "search", mediaClass: undefined });
   t.deepEqual(parseSearchMediaType(searchMediaType("album")), {
     mediaType: "search:album",
-    multiSessionKey: "uc-search-album"
+    mediaClass: "album"
   });
   for (const other of ["library", "track", "path", "search:unknown", "search:", "", undefined, null, 5]) {
     t.is(parseSearchMediaType(other), undefined, String(other));
@@ -1127,14 +1177,14 @@ test("results of several media classes stay usable: each class has its own brows
   for (const item of [track, res.media.find((m) => m.title === "love album 3")!]) {
     const session = parseSearchMediaType(item.media_type)!;
     t.is(
-      await service.playItemById("zone-1", item.media_id, "search", session.multiSessionKey),
+      await service.playItemById("zone-1", item.media_id, "search", browseSessionKey("zone-1", session.mediaClass)),
       uc.StatusCodes.Ok,
       item.title
     );
   }
   t.deepEqual(
     fake.executed.map((e) => `${e.session} ${e.title}`),
-    ["search|uc-search-track Play Now", "search|uc-search-album Play Now"]
+    ["search|uc-zone-1-track Play Now", "search|uc-zone-1-album Play Now"]
   );
 
   // without the session of the media class the item key is not valid
@@ -1156,7 +1206,10 @@ test("playItemById: an album of a search result is wrapped in a list with a sing
   const [album, other] = res.media;
   const session = parseSearchMediaType(album!.media_type)!;
 
-  t.is(await service.playItemById("zone-1", album!.media_id, "search", session.multiSessionKey), uc.StatusCodes.Ok);
+  t.is(
+    await service.playItemById("zone-1", album!.media_id, "search", browseSessionKey("zone-1", session.mediaClass)),
+    uc.StatusCodes.Ok
+  );
   t.deepEqual(
     fake.executed.map((e) => e.title),
     ["Play Now"]
@@ -1165,7 +1218,12 @@ test("playItemById: an album of a search result is wrapped in a list with a sing
   const again = await search(player, ["album"]);
   t.is(other?.title, "Other");
   t.is(
-    await service.playItemById("zone-1", again.media[1]!.media_id, "search", session.multiSessionKey),
+    await service.playItemById(
+      "zone-1",
+      again.media[1]!.media_id,
+      "search",
+      browseSessionKey("zone-1", session.mediaClass)
+    ),
     uc.StatusCodes.ServerError
   );
 });
