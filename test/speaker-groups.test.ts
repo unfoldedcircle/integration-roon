@@ -242,6 +242,23 @@ test.serial("the playback is started again if Roon leaves it paused after severa
   await expectGroups([[LIVING, OFFICE, BATH]], [LIVING, OFFICE, BATH]);
 });
 
+test.serial("a playback paused by the user during several changes is not started again", async (t) => {
+  const { core, expectGroups, command, requests } = await start(t, { interruptionMs: 200 });
+  t.is(await command(LIVING, "join", { group_members: [KITCHEN] }), 200);
+  await expectGroups([[LIVING, KITCHEN]], [LIVING, KITCHEN]);
+  await delay(300);
+  t.is(await command(LIVING, "set_group", { group_members: [BATH] }), 200);
+  t.is(await command(LIVING, "PAUSE"), 200);
+  // as in the test before: Roon leaves the playback paused
+  core.groupOutputs([LIVING, OFFICE].map(out));
+  await delay(6500);
+  t.deepEqual(
+    requests().filter(([name]) => name === "control"),
+    [["control", out(LIVING), "pause"]]
+  );
+  t.is(core.zone(out(LIVING))!.state, "paused");
+});
+
 test.serial("commands sent at the same time are executed one after the other", async (t) => {
   const { expectGroups, command } = await start(t);
   const codes = await Promise.all([

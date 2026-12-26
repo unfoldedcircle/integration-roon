@@ -28,6 +28,10 @@ const PLAYBACK_TIMEOUT_MS = 5000;
 /** The playback doesn't continue by itself if it is reported as paused for this time. Recorded: mostly up to 1.5 s. */
 const PLAYBACK_PAUSED_MS = 2500;
 const PLAYBACK_POLL_INTERVAL_MS = 50;
+/** Maximum time to wait until a zone which isn't playing has its state back after a change. Recorded: up to 1.6 s. */
+const RESTORE_TIMEOUT_MS = 3000;
+/** Maximum time a playback command waits for a running change. */
+const PLAYBACK_COMMAND_WAIT_MS = 3000;
 
 /** A Roon output as media player of this integration. */
 export interface Player {
@@ -82,20 +86,37 @@ class CommandError extends Error {
   }
 }
 
-/** Reports that Roon accepted the first request of a command. */
-type AcceptedCallback = () => void;
+/** A running group change or transfer. */
+interface GroupChange {
+  /** The outputs whose zones are changed. */
+  readonly outputs: Set<string>;
+  /** Several Roon requests are required: the current groups are only an intermediate state. */
+  intermediate: boolean;
+  /** The playback may be started again if Roon leaves it paused. False after a playback command of the user. */
+  resume: boolean;
+  /** Reports that Roon accepted the first request. */
+  readonly accepted: () => void;
+  /** Resolves when the change is finished, also if it failed. */
+  readonly finished: Promise<void>;
+}
+
+/** Playback of a zone before a change. Roon restores it after a short interruption. */
+type Playback = "playing" | "paused" | "none";
 
 /**
- * The volume balance group volume changes are based on.
+ * The volume balance group volume changes are based on: volume in percent by output ID.
  *
  * The volumes are not calculated from the previous change: scaling down and up again is not symmetric, the volumes of
  * the players would become more and more equal. This also restores the balance after the group volume was 0.
  */
-interface GroupBalance {
-  /** Group volume in percent. */
-  volume: number;
-  /** Volume in percent by output ID. */
-  levels: Map<string, number>;
+type GroupBalance = ReadonlyMap<string, number>;
+
+/** The volume of an output after a group volume command. */
+interface GroupLevel {
+  /** Exact volume in percent. The volume of the output is rounded to its step size. */
+  percent: number;
+  /** The balance the volume was calculated from. */
+  balance: GroupBalance;
 }
 
 /** The volume in percent of the usable range without rounding, or undefined if the output has no volume level. */
@@ -146,6 +167,10 @@ function isPlaying(zone: Zone | undefined): boolean {
   return zone?.state === "playing" || zone?.state === "loading";
 }
 
+function playbackOf(zone: Zone): Playback {
+  return isPlaying(zone) ? "playing" : zone.state === "paused" ? "paused" : "none";
+}
+
 function outputIds(zone: Zone): string[] {
   return zone.outputs.map((output) => output.output_id);
 }
@@ -158,14 +183,10 @@ function hasPlayback(zone: Zone): boolean {
 export class SpeakerGroups {
   /** Group changes are executed one after the other: Roon needs some time for each of them. */
   private queue: Promise<unknown> = Promise.resolve();
-  /** A change with several Roon requests is running: the current groups are only an intermediate state. */
-  private changing = false;
-  /**
-   * Exact volume in percent of the last group volume command by output ID. The volume of the output is rounded to its
-   * step size.
-   */
-  private readonly groupLevels = new Map<string, number>();
-  private groupBalance: GroupBalance | undefined;
+  /** The running change. */
+  private change: GroupChange | undefined;
+  /** Result of the last group volume command by output ID. */
+  private readonly groupLevels = new Map<string, GroupLevel>();
 
   constructor(private readonly driver: SpeakerGroupsDriver) {}
 
@@ -180,7 +201,7 @@ export class SpeakerGroups {
   attributes(outputId: string | undefined): uc.EntityAttributes {
     const zone = this.zoneOf(outputId);
     const attr: uc.EntityAttributes = {};
-    if (!zone || this.changing) {
+    if (!zone || (this.change?.intermediate && this.change.outputs.has(outputId!))) {
       return attr;
     }
     const outputs = zone.outputs;
@@ -249,6 +270,25 @@ export class SpeakerGroups {
     return undefined;
   }
 
+  /**
+   * Wait for the running change of the zone of a player, before a playback command is sent to it.
+   *
+   * Roon stops the zone for a moment after every group change, and then restores the previous state. It acknowledges a
+   * playback command during this time, but mostly ignores it.
+   *
+   * @return Resolves when the change is finished, at the latest after {@link PLAYBACK_COMMAND_WAIT_MS}. Undefined if the
+   *   zone isn't being changed.
+   */
+  waitForChange(outputId: string | undefined): Promise<void> | undefined {
+    const change = this.change;
+    if (!change || !outputId || !change.outputs.has(outputId)) {
+      return undefined;
+    }
+    return Promise.race([change.finished, delay(PLAYBACK_COMMAND_WAIT_MS)]).then(() => {
+      change.resume = false;
+    });
+  }
+
   // --- commands ---
 
   /**
@@ -268,22 +308,22 @@ export class SpeakerGroups {
       switch (cmdId) {
         case uc.MediaPlayerCommands.Join: {
           const members = this.outputIdsParam(params, 1);
-          await this.exclusive((accepted) => this.join(outputId, members, accepted));
+          await this.exclusive((change) => this.join(outputId, members, change));
           break;
         }
         case uc.MediaPlayerCommands.Unjoin: {
           const members = params?.group_members === undefined ? undefined : this.outputIdsParam(params, 1);
-          await this.exclusive((accepted) => this.unjoin(outputId, members, accepted));
+          await this.exclusive((change) => this.unjoin(outputId, members, change));
           break;
         }
         case uc.MediaPlayerCommands.SetGroup: {
           const members = this.outputIdsParam(params, 0);
-          await this.exclusive((accepted) => this.setGroup(outputId, members, accepted));
+          await this.exclusive((change) => this.setGroup(outputId, members, change));
           break;
         }
         case uc.MediaPlayerCommands.TransferPlayback: {
           const source = params?.source === undefined ? undefined : this.knownOutputId(params.source);
-          await this.exclusive((accepted) => this.transferPlayback(outputId, source, accepted));
+          await this.exclusive((change) => this.transferPlayback(outputId, source, change));
           break;
         }
         case uc.MediaPlayerCommands.GroupVolume: {
@@ -321,65 +361,75 @@ export class SpeakerGroups {
     }
   }
 
-  private async join(target: string | undefined, members: string[], accepted: AcceptedCallback) {
+  private async join(target: string | undefined, members: string[], change: GroupChange) {
     const zone = this.requireZone(target);
     const added = this.outputsToAdd(zone, members);
     if (added.length > 0) {
+      const playback = playbackOf(zone);
+      this.addOutputs(change, [target!, ...added]);
       await this.groupOutputs(zone, added);
-      accepted();
-      await this.waitForPlayback(isPlaying(zone), [target!]);
+      change.accepted();
+      await this.waitForPlayback(playback, [target!]);
+    } else if (!members.some((outputId) => findZoneOutput(zone, outputId))) {
+      throw new CommandError(uc.StatusCodes.ServiceUnavailable, "the players are offline");
     }
   }
 
-  private async unjoin(target: string | undefined, members: string[] | undefined, accepted: AcceptedCallback) {
+  private async unjoin(target: string | undefined, members: string[] | undefined, change: GroupChange) {
     const zone = this.requireZone(target);
     // never remove an output from another group
     const removed = (members ?? [target!]).filter((outputId) => findZoneOutput(zone, outputId));
     if (zone.outputs.length > 1 && removed.length > 0) {
+      const playback = playbackOf(zone);
+      this.addOutputs(change, [target!]);
       await this.ungroupOutputs(removed);
-      accepted();
-      await this.waitForPlayback(isPlaying(zone), outputIds(zone));
+      change.accepted();
+      await this.waitForPlayback(playback, outputIds(zone));
     }
   }
 
-  private async setGroup(target: string | undefined, members: string[], accepted: AcceptedCallback) {
+  private async setGroup(target: string | undefined, members: string[], change: GroupChange) {
     const zone = this.requireZone(target);
     const others = members.filter((outputId) => outputId !== target);
     if (others.length === 0 && zone.outputs[0]?.output_id !== target) {
       // a follower leaves the group: the other members keep playing together
-      return this.unjoin(target, undefined, accepted);
+      return this.unjoin(target, undefined, change);
     }
     // the primary keeps its playback: with an empty list, the other members leave
     const added = this.outputsToAdd(zone, others);
     const removed = outputIds(zone).filter((outputId) => outputId !== target && !others.includes(outputId));
-    const playing = isPlaying(zone);
+    const playback = playbackOf(zone);
+    this.addOutputs(change, [target!, ...added]);
 
     if (added.length === 0 || removed.length === 0) {
       if (added.length > 0) {
         await this.groupOutputs(zone, added);
       } else if (removed.length > 0) {
+        // also if the requested players are offline: the group is what is left of it
         await this.ungroupOutputs(removed);
+      } else if (others.length > 0 && !others.some((outputId) => findZoneOutput(zone, outputId))) {
+        throw new CommandError(uc.StatusCodes.ServiceUnavailable, "the players are offline");
       } else {
         return;
       }
-      accepted();
-      await this.waitForPlayback(playing, outputIds(zone));
+      change.accepted();
+      await this.waitForPlayback(playback, outputIds(zone));
       return;
     }
 
     // Add first: the playback also continues if the primary leaves. The player takes over as primary in this case.
     const primary = zone.outputs[0]!.output_id;
-    await this.multiStepChange(async () => {
+    await this.multiStepChange(change, async () => {
       await this.groupOutputs(zone, added, removed.includes(primary) ? target : primary);
-      accepted();
-      const settled = await this.waitForPlayback(playing, [target!]);
+      change.accepted();
+      const settled = await this.waitForContinuation(playback, [target!]);
       await this.ungroupOutputs(removed);
       return settled;
     });
-    await this.finishPlayback(playing, target!);
+    await this.finishPlayback(change, playback, target!);
   }
 
-  private async transferPlayback(target: string | undefined, source: string | undefined, accepted: AcceptedCallback) {
+  private async transferPlayback(target: string | undefined, source: string | undefined, change: GroupChange) {
     const targetZone = this.requireZone(target);
     const follower = targetZone.outputs[0]?.output_id !== target;
     let sourceZone: Zone | undefined;
@@ -399,38 +449,39 @@ export class SpeakerGroups {
 
     // the player whose playback is moved, also if the zone gets a new ID
     const sourceOutputId = sourceZone.outputs[0]!.output_id;
-    const playing = isPlaying(sourceZone);
+    const playback = playbackOf(sourceZone);
+    this.addOutputs(change, [target!, sourceOutputId]);
     const transfer = () => {
       log.info("Transfer playback from %s to %s", sourceOutputId, target);
       return this.transportCall((transport, cb) => transport.transfer_zone(sourceOutputId, target!, cb));
     };
     if (!follower) {
       await transfer();
-      accepted();
-      await this.waitForPlayback(playing, [target!]);
+      change.accepted();
+      await this.waitForPlayback(playback, [target!]);
       return;
     }
 
     // Roon would transfer the playback to the whole group, or do nothing if it's the group of the source
-    await this.multiStepChange(async () => {
+    await this.multiStepChange(change, async () => {
       await this.ungroupOutputs([target!]);
-      accepted();
-      const settled = await this.waitForPlayback(playing && sameGroup, [sourceOutputId]);
+      change.accepted();
+      const settled = await this.waitForContinuation(sameGroup ? playback : "none", [sourceOutputId]);
       await transfer();
       return settled;
     });
-    await this.finishPlayback(playing, target!);
+    await this.finishPlayback(change, playback, target!);
   }
 
   /** Execute a change with several Roon requests, without reporting the intermediate groups. */
-  private async multiStepChange(change: () => Promise<boolean>) {
-    this.changing = true;
+  private async multiStepChange(change: GroupChange, execute: () => Promise<boolean>) {
+    change.intermediate = true;
     try {
-      if (!(await change())) {
+      if (!(await execute())) {
         log.warn("The playback didn't continue in time between two group changes");
       }
     } finally {
-      this.changing = false;
+      change.intermediate = false;
       this.driver.groupAttributesChanged();
     }
   }
@@ -459,9 +510,6 @@ export class SpeakerGroups {
   private outputsToAdd(zone: Zone, requested: string[]): string[] {
     const missing = requested.filter((outputId) => !findZoneOutput(zone, outputId));
     const online = missing.filter((outputId) => this.zoneOf(outputId));
-    if (missing.length > 0 && online.length === 0 && requested.length === missing.length) {
-      throw new CommandError(uc.StatusCodes.ServiceUnavailable, "the players are offline");
-    }
     if (online.length < missing.length) {
       log.warn("Not adding %d offline player(s) to the group", missing.length - online.length);
     }
@@ -489,15 +537,40 @@ export class SpeakerGroups {
     return this.transportCall((transport, cb) => transport.ungroup_outputs(outputs, cb));
   }
 
+  /** Add the outputs of all zones the given outputs are part of: they are changed as well. */
+  private addOutputs(change: GroupChange, outputs: string[]) {
+    for (const outputId of outputs) {
+      const zone = this.zoneOf(outputId);
+      (zone ? outputIds(zone) : [outputId]).forEach((id) => change.outputs.add(id));
+    }
+  }
+
   /**
-   * Wait until the playback continues after a group change: with another change before that, it would stay paused.
+   * Wait until Roon has restored the playback after the last request of a change.
    *
-   * @param playing False if nothing was playing before the change: there is nothing to wait for.
+   * @param playback The playback before the change.
    * @param outputs The outputs which can continue the playback: it's not always the previous primary.
    * @return false if the playback didn't continue in time.
    */
-  private async waitForPlayback(playing: boolean, outputs: string[]): Promise<boolean> {
-    if (!playing) {
+  private async waitForPlayback(playback: Playback, outputs: string[]): Promise<boolean> {
+    if (playback !== "paused") {
+      return this.waitForContinuation(playback, outputs);
+    }
+    const deadline = Date.now() + RESTORE_TIMEOUT_MS;
+    const restored = () => outputs.some((outputId) => (this.zoneOf(outputId)?.state ?? "stopped") !== "stopped");
+    while (!restored() && Date.now() < deadline && this.driver.roonTransport) {
+      await delay(PLAYBACK_POLL_INTERVAL_MS);
+    }
+    return true;
+  }
+
+  /**
+   * Wait until a playing zone continues: with another change before that, it would stay paused.
+   *
+   * @return false if the playback didn't continue in time. True if the zone wasn't playing: there is nothing to wait for.
+   */
+  private async waitForContinuation(playback: Playback, outputs: string[]): Promise<boolean> {
+    if (playback !== "playing") {
       return true;
     }
     const deadline = Date.now() + PLAYBACK_TIMEOUT_MS;
@@ -519,8 +592,9 @@ export class SpeakerGroups {
   }
 
   /** The playback should continue after several changes: start it if Roon left it paused. */
-  private async finishPlayback(playing: boolean, outputId: string) {
-    if (!(await this.waitForPlayback(playing, [outputId])) && this.zoneOf(outputId)?.state === "paused") {
+  private async finishPlayback(change: GroupChange, playback: Playback, outputId: string) {
+    const continued = await this.waitForPlayback(playback, [outputId]);
+    if (!continued && change.resume && this.zoneOf(outputId)?.state === "paused") {
       log.info("Continue the paused playback after the group change");
       await this.transportCall((transport, cb) => transport.control(outputId, "play", cb));
     }
@@ -529,25 +603,38 @@ export class SpeakerGroups {
   /**
    * Execute a group change after all previous ones are finished.
    *
-   * @param change The change. It calls the given function once Roon accepted the first request.
+   * @param execute The change. It calls `accepted` once Roon accepted the first request.
    * @return Resolves when the change is accepted or finished, rejects if it fails before that.
    */
-  private exclusive(change: (accepted: AcceptedCallback) => Promise<void>): Promise<void> {
+  private exclusive(execute: (change: GroupChange) => Promise<void>): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       let accepted = false;
-      this.queue = this.queue
-        .then(() =>
-          change(() => {
+      const run = async () => {
+        let finish = () => {};
+        const change: GroupChange = {
+          outputs: new Set(),
+          intermediate: false,
+          resume: true,
+          accepted: () => {
             accepted = true;
             resolve();
-          })
-        )
-        .then(resolve, (e: unknown) => {
-          if (accepted) {
-            log.error("Group change failed after the first request: %s", e instanceof Error ? e.message : e);
-          }
-          reject(e);
-        });
+          },
+          finished: new Promise((resolve) => (finish = resolve))
+        };
+        this.change = change;
+        try {
+          await execute(change);
+        } finally {
+          this.change = undefined;
+          finish();
+        }
+      };
+      this.queue = this.queue.then(run).then(resolve, (e: unknown) => {
+        if (accepted) {
+          log.error("Group change failed after the first request: %s", e instanceof Error ? e.message : e);
+        }
+        reject(e);
+      });
     });
   }
 
@@ -589,9 +676,16 @@ export class SpeakerGroups {
 
   // --- group volume ---
 
-  /** The volume of the loudest output which is switched on, in percent. Undefined if no output has a volume level. */
-  private groupVolume(outputs: Output[]): number | undefined {
-    const levels = (list: Output[]) => list.map((o) => this.level(o)).filter((level) => level !== undefined);
+  /**
+   * The volume of the loudest output which is switched on, in percent. Undefined if no output has a volume level.
+   *
+   * @param levelOf The volume of an output, the current one by default.
+   */
+  private groupVolume(
+    outputs: Output[],
+    levelOf: (output: Output) => number | undefined = (output) => this.level(output)
+  ): number | undefined {
+    const levels = (list: Output[]) => list.map(levelOf).filter((level) => level !== undefined);
     const on = levels(outputs.filter((output) => !isSwitchedOff(output)));
     const used = on.length > 0 ? on : levels(outputs);
     return used.length > 0 ? Math.max(...used) : undefined;
@@ -604,48 +698,47 @@ export class SpeakerGroups {
    * otherwise: the balance of the group is kept, also with many small changes.
    */
   private level(output: Output): number | undefined {
-    return this.requestedLevel(output) ?? volumeLevel(output.volume, this.driver.outputVolumes.value(output));
+    return this.requestedLevel(output)?.percent ?? volumeLevel(output.volume, this.driver.outputVolumes.value(output));
   }
 
   /** The requested volume of the last group volume command, or undefined if the volume was changed otherwise. */
-  private requestedLevel(output: Output): number | undefined {
-    const percent = this.groupLevels.get(output.output_id);
+  private requestedLevel(output: Output): GroupLevel | undefined {
+    const requested = this.groupLevels.get(output.output_id);
     const value = this.driver.outputVolumes.value(output);
-    if (percent === undefined || !output.volume || volumeLevel(output.volume, value) === undefined) {
+    if (!requested || !output.volume || volumeLevel(output.volume, value) === undefined) {
       return undefined;
     }
-    return calculateVolumeNormalized(output.volume, percent / 100).value === value ? percent : undefined;
+    return calculateVolumeNormalized(output.volume, requested.percent / 100).value === value ? requested : undefined;
   }
 
-  /** The balance to use for a group volume change: the last one, if neither the group nor a volume was changed since. */
-  private currentBalance(outputs: Output[], volume: number): GroupBalance {
+  /** The balance of a group: the last one, if neither the group nor one of its volumes was changed otherwise since. */
+  private balanceOf(outputs: Output[]): GroupBalance {
     const levels = new Map<string, number>();
-    let unchanged = true;
+    const balances = new Set<GroupBalance | undefined>();
     for (const output of outputs) {
       const level = this.level(output);
       if (level !== undefined) {
         levels.set(output.output_id, level);
-        unchanged &&= this.requestedLevel(output) !== undefined && !!this.groupBalance?.levels.has(output.output_id);
+        balances.add(this.requestedLevel(output)?.balance);
       }
     }
-    if (!this.groupBalance || !unchanged || this.groupBalance.levels.size !== levels.size) {
-      this.groupBalance = { volume, levels };
-    }
-    return this.groupBalance;
+    const [balance] = balances;
+    return balance && balances.size === 1 && balance.size === levels.size ? balance : levels;
   }
 
   private setGroupVolume(outputs: Output[], volume: number) {
-    const current = this.groupVolume(outputs);
-    if (current === undefined) {
+    const balance = this.balanceOf(outputs);
+    // calculated from the balance: another member can be the loudest one now, if a member was switched on or off
+    const reference = this.groupVolume(outputs, (output) => balance.get(output.output_id));
+    if (reference === undefined) {
       throw new CommandError(uc.StatusCodes.BadRequest, "no player of the group has a volume level");
     }
-    const balance = this.currentBalance(outputs, current);
     const changes: VolumeChange[] = [];
     for (const output of outputs) {
-      const level = balance.levels.get(output.output_id);
+      const level = balance.get(output.output_id);
       if (level !== undefined) {
-        const percentage = scaleGroupLevel(level, balance.volume, volume);
-        this.groupLevels.set(output.output_id, percentage);
+        const percentage = scaleGroupLevel(level, reference, volume);
+        this.groupLevels.set(output.output_id, { percent: percentage, balance });
         changes.push({ output, percentage });
       }
     }

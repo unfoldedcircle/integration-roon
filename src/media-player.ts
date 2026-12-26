@@ -257,7 +257,24 @@ function roonPlayAction(action: unknown): string | undefined {
   }
 }
 
+/** Commands which have no effect while Roon changes the group of the player. */
+const PLAYBACK_COMMANDS: ReadonlySet<string> = new Set([
+  uc.MediaPlayerCommands.On,
+  uc.MediaPlayerCommands.Off,
+  uc.MediaPlayerCommands.Toggle,
+  uc.MediaPlayerCommands.PlayPause,
+  uc.MediaPlayerCommands.Stop,
+  uc.MediaPlayerCommands.Next,
+  uc.MediaPlayerCommands.Previous,
+  uc.MediaPlayerCommands.Seek,
+  uc.MediaPlayerCommands.PlayMedia,
+  SimpleCommands.Play,
+  SimpleCommands.Pause
+]);
+
 export class RoonMediaPlayer extends uc.MediaPlayer {
+  /** Playback commands which wait for a running group change. */
+  private readonly waitingCommands: { cmdId: string; params: uc.EntityCommandParams | undefined }[] = [];
   /** Decides when the media position is reported to the Remote. */
   readonly positionTracker = new MediaPositionTracker();
   private _supportsStandby = false;
@@ -307,7 +324,56 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     if (isGroupCommand(cmdId)) {
       return await this.roonDriver.speakerGroups.command(this.roonDriver.outputIdOfPlayer(this.id), cmdId, params);
     }
+    if (PLAYBACK_COMMANDS.has(cmdId) && this.waitForGroupChange(cmdId, params)) {
+      return uc.StatusCodes.Ok;
+    }
+    return await this.execute(cmdId, params);
+  }
 
+  /**
+   * Hold back a playback command while the group of this player is being changed, see `SpeakerGroups.waitForChange`.
+   *
+   * The command is acknowledged right away, otherwise the Remote could report a timeout.
+   *
+   * @return false if the command can be executed now.
+   */
+  private waitForGroupChange(cmdId: string, params: uc.EntityCommandParams | undefined): boolean {
+    const last = this.waitingCommands.at(-1);
+    if (!last) {
+      const changed = this.roonDriver.speakerGroups.waitForChange(this.roonDriver.outputIdOfPlayer(this.id));
+      if (!changed) {
+        return false;
+      }
+      changed.then(() => this.executeWaitingCommands());
+    } else if (
+      last.cmdId === cmdId &&
+      cmdId !== uc.MediaPlayerCommands.Next &&
+      cmdId !== uc.MediaPlayerCommands.Previous &&
+      JSON.stringify(last.params) === JSON.stringify(params)
+    ) {
+      // the button was pressed again because nothing happened yet: play / pause twice would do nothing
+      return true;
+    }
+    log.info("Command %s waits for the running group change", cmdId);
+    this.waitingCommands.push({ cmdId, params });
+    return true;
+  }
+
+  private async executeWaitingCommands() {
+    // a command is removed after its execution: new ones must not overtake it
+    for (let next = this.waitingCommands[0]; next; next = this.waitingCommands[0]) {
+      const status =
+        this.roonDriver.roonPaired && this.roonDriver.roonTransport
+          ? await this.execute(next.cmdId, next.params)
+          : uc.StatusCodes.ServiceUnavailable;
+      if (status !== uc.StatusCodes.Ok) {
+        log.warn("Command %s failed after a group change: %s", next.cmdId, status);
+      }
+      this.waitingCommands.shift();
+    }
+  }
+
+  private async execute(cmdId: string, params?: uc.EntityCommandParams): Promise<uc.StatusCodes> {
     try {
       switch (cmdId) {
         case uc.MediaPlayerCommands.On:
@@ -317,7 +383,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
           return await this.powerOff();
 
         case uc.MediaPlayerCommands.Toggle: {
-          return await this.command(this.isSwitchedOff() ? uc.MediaPlayerCommands.On : uc.MediaPlayerCommands.Off);
+          return await this.execute(this.isSwitchedOff() ? uc.MediaPlayerCommands.On : uc.MediaPlayerCommands.Off);
         }
         case uc.MediaPlayerCommands.Stop:
           return await this.roonControl("stop");
