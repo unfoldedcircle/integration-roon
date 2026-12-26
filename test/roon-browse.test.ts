@@ -73,6 +73,7 @@ interface ExecutedAction {
 class FakeRoonBrowse {
   readonly sessions = new Map<string, Session>();
   readonly executed: ExecutedAction[] = [];
+  readonly executedNodes: Node[] = [];
   readonly requests: { type: "browse" | "load"; session: string }[] = [];
   readonly hangOn = new Set<string>();
   /** Optional search result: the items of the first level for a query. Default: three playable items. */
@@ -122,6 +123,7 @@ class FakeRoonBrowse {
         session.stack.length = levelIndex + 1;
         if (node.hint === "action") {
           this.executed.push({ session: name, zone: opts.zone_or_output_id, title: node.title });
+          this.executedNodes.push(node);
           // observed with Roon Core 2.75 and 2.76: a station returns to the root list, a play action closes its action
           // list and returns to the list below. That list stays open: its item keys are still valid.
           session.stack.length = node.returnsToRoot ? 1 : Math.max(1, session.stack.length - 1);
@@ -385,6 +387,69 @@ test("paging: the list below the root is opened again after playing a live radio
     titlesOf(page2),
     ARTISTS.slice(20, 40).map((a) => `Radio ${a}`)
   );
+});
+
+async function openStations(tree = PAGED_TREE) {
+  const fake = new FakeRoonBrowse(1, tree);
+  const service = createService(fake);
+  const player = createPlayer(service);
+  const listId = childId(await browsePage(player, undefined), "My Live Radio");
+  return { fake, service, player, listId };
+}
+
+test("live radio: other stations of all loaded pages can be played after playing a station", async (t) => {
+  const { fake, service, player, listId } = await openStations();
+  const page1 = await browsePage(player, listId, 1);
+  const page2 = await browsePage(player, listId, 2);
+  const play = (media: uc.BrowseMediaItem, artist: string) =>
+    service.playItemById("zone-1", childId(media, `Radio ${artist}`)!);
+
+  t.is(await play(page1, "Artist 5"), uc.StatusCodes.Ok);
+  // playing a station closed the list: the item keys shown on the Remote are no longer valid
+  t.is(await play(page1, "Artist 6"), uc.StatusCodes.Ok);
+  t.is(await play(page2, "Artist 25"), uc.StatusCodes.Ok);
+  // the list is opened again for the next page, the stations of the earlier pages stay usable
+  const page3 = await browsePage(player, listId, 3);
+  t.is(await play(page3, "Artist 45"), uc.StatusCodes.Ok);
+  t.is(await play(page1, "Artist 5"), uc.StatusCodes.Ok);
+
+  t.deepEqual(
+    fake.executed.map((e) => [e.title, e.zone]),
+    [5, 6, 25, 45, 5].map((n) => [`Radio Artist ${n}`, "zone-1"])
+  );
+});
+
+test("live radio: a station which moved in the list is found by its title, a removed one isn't replaced", async (t) => {
+  const stations = ["A", "B", "C"].map((name) => station(`Radio ${name}`));
+  const { fake, service, player, listId } = await openStations(list("Explore", [list("My Live Radio", stations)]));
+  const page = await browsePage(player, listId);
+  t.is(await service.playItemById("zone-1", childId(page, "Radio A")!), uc.StatusCodes.Ok);
+
+  // station B is removed in Roon
+  stations.splice(1, 1);
+  t.is(await service.playItemById("zone-1", childId(page, "Radio C")!), uc.StatusCodes.Ok);
+  t.is(await service.playItemById("zone-1", childId(page, "Radio B")!), uc.StatusCodes.BadRequest);
+  t.deepEqual(
+    fake.executed.map((e) => e.title),
+    ["Radio A", "Radio C"]
+  );
+});
+
+test("live radio: stations with the same title are told apart by their position", async (t) => {
+  const stations = ["Radio X", "Radio A", "Radio A"].map((title) => station(title));
+  const { fake, service, player, listId } = await openStations(list("Explore", [list("My Live Radio", stations)]));
+  const { items } = await browsePage(player, listId);
+  t.is(await service.playItemById("zone-1", items![0]!.media_id!), uc.StatusCodes.Ok);
+  t.is(await service.playItemById("zone-1", items![2]!.media_id!), uc.StatusCodes.Ok);
+  t.is(fake.executedNodes.at(-1), stations[2]);
+});
+
+test("live radio: a station can't be played after the root was opened again", async (t) => {
+  const { fake, service, player, listId } = await openStations();
+  const page = await browsePage(player, listId);
+  await browsePage(player, undefined);
+  t.is(await service.playItemById("zone-1", childId(page, "Radio Artist 1")!), uc.StatusCodes.BadRequest);
+  t.is(fake.executed.length, 0);
 });
 
 test("paging: a list with the same title and size in its place is not mistaken for the requested one", async (t) => {

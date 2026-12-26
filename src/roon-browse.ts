@@ -48,6 +48,14 @@ interface OpenList {
   list: List;
 }
 
+/** The actions of a list which were returned by a browse operation, e.g. live radio stations. */
+interface ListActions {
+  /** Item key the list was opened with. */
+  itemKey: string;
+  /** Title and position in the list by item key. */
+  items: Map<string, { title: string; index: number }>;
+}
+
 /**
  * Wrap a callback based Roon request in a promise that is rejected if the callback is not called in time.
  *
@@ -85,6 +93,8 @@ export class BrowseService {
   private readonly pathIndexCache = new Map<string, number>();
   /** Open lists of each Roon browse session, indexed by their level. Key: hierarchy and multi session key. */
   private readonly openLists = new Map<string, (OpenList | undefined)[]>();
+  /** Actions of the last list with actions in each Roon browse session. Key: hierarchy and multi session key. */
+  private readonly listActions = new Map<string, ListActions>();
 
   constructor(
     private browseApi: RoonApiBrowse,
@@ -150,11 +160,67 @@ export class BrowseService {
    * @throws Error if Roon returns an error, the request times out or the browse operation doesn't return a list.
    */
   browseAndLoad(opts: RoonApiBrowseOptions, offset: number, count: number): Promise<BrowseAndLoadResult> {
-    return this.exclusive(
-      async () =>
+    return this.exclusive(async () => {
+      const result =
         (offset > 0 ? await this.loadFromOpenList(opts, offset, count) : undefined) ??
-        (await this.browseAndLoadInternal(opts, offset, count))
+        (await this.browseAndLoadInternal(opts, offset, count));
+      this.rememberActions(opts, offset, result.items);
+      return result;
+    });
+  }
+
+  /**
+   * Remember the actions of a list, e.g. the stations of a live radio list.
+   *
+   * Playing a station closes its list, and the item keys which were already returned are no longer valid. See
+   * {@link replayAction}.
+   */
+  private rememberActions(opts: RoonApiBrowseOptions, offset: number, items: Item[]) {
+    if (!opts.item_key || !items.some((item) => item.hint === "action")) {
+      return;
+    }
+    const session = sessionId(opts);
+    let actions = this.listActions.get(session);
+    if (actions?.itemKey !== opts.item_key) {
+      actions = { itemKey: opts.item_key, items: new Map() };
+      this.listActions.set(session, actions);
+    }
+    for (const [i, item] of items.entries()) {
+      if (item.hint === "action" && item.item_key) {
+        actions.items.set(item.item_key, { title: item.title, index: offset + i });
+      }
+    }
+  }
+
+  /**
+   * Execute an action of a list which has been closed: open the list again and execute the action with the same title.
+   *
+   * Not serialized: only use within an exclusive operation.
+   *
+   * @param opts Roon browse options with the item key of the action, which is no longer valid.
+   * @returns The browse response of the action, or undefined if the item key doesn't belong to a known action or the
+   *          action is no longer in the list.
+   */
+  private async replayAction(opts: RoonApiBrowseOptions): Promise<RoonApiBrowseResponse | undefined> {
+    const actions = this.listActions.get(sessionId(opts));
+    const action = actions?.items.get(opts.item_key ?? "");
+    if (!actions || !action) {
+      return undefined;
+    }
+    log.debug("List of action '%s' is closed, opening it again", action.title);
+    const { list, items } = await this.browseAndLoadInternal(
+      { hierarchy: opts.hierarchy, multi_session_key: opts.multi_session_key, item_key: actions.itemKey },
+      0,
+      PATH_SCAN_PAGE_SIZE
     );
+    // titles are not unique: prefer the item at the same position
+    const matches = (item: Item | undefined) => item?.hint === "action" && item.title === action.title;
+    const item = matches(items[action.index]) ? items[action.index] : items.find(matches);
+    if (!item?.item_key) {
+      log.warn("Action '%s' not found in list '%s'", action.title, list.title);
+      return undefined;
+    }
+    return this.browse({ ...opts, item_key: item.item_key });
   }
 
   /**
@@ -464,12 +530,24 @@ export class BrowseService {
     log.info(`Playing item by ID: ${mediaId}`);
     try {
       // Initial browse call
-      let browseResult = await this.browse({
+      const browseOptions: RoonApiBrowseOptions = {
         hierarchy,
         multi_session_key: multiSessionKey,
         item_key: mediaId,
         zone_or_output_id: zoneId
-      });
+      };
+      let browseResult: RoonApiBrowseResponse;
+      try {
+        browseResult = await this.browse(browseOptions);
+      } catch (e: unknown) {
+        // Playing a radio station closes the station list: the other stations shown on the Remote have old item keys
+        const replayed =
+          e instanceof Error && e.message === "InvalidItemKey" ? await this.replayAction(browseOptions) : undefined;
+        if (!replayed) {
+          throw e;
+        }
+        browseResult = replayed;
+      }
 
       // For Radio the above load starts play - so catch this and return
       if (browseResult?.list?.level === 0) {
