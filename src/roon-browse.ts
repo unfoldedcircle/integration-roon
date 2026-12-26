@@ -106,6 +106,34 @@ function roonRequest<T>(invoke: (cb: (err: string | false, result: T) => void) =
 }
 
 /**
+ * Check the result of a play action.
+ *
+ * @throws {Error} If Roon returned an error message instead of executing the action.
+ */
+function checkMessage(result: RoonApiBrowseResponse) {
+  if (result.action === "message") {
+    if (result.is_error) {
+      throw new Error(`Roon returned: ${result.message}`);
+    }
+    log.info("Roon returned: %s", result.message);
+  }
+}
+
+/**
+ * Check that browsing an item opened a list, e.g. with its play actions.
+ *
+ * Roon can also return a message, or nothing for an item without a function. The list which was open before stays open
+ * in this case: loading it would return the items of another list, and something else would be played.
+ *
+ * @throws {Error} If no list was opened.
+ */
+function expectList(result: RoonApiBrowseResponse | undefined) {
+  if (result && result.action !== "list") {
+    throw new Error(`Roon returned ${result.message ? `'${result.message}'` : `'${result.action}'`} instead of a list`);
+  }
+}
+
+/**
  * Wrapper around the Roon browse API.
  *
  * The Roon browse API is stateful: `browse` moves a cursor in a server-side session and `load` reads from wherever the
@@ -653,6 +681,8 @@ export class BrowseService {
         browseResult = replayed;
       }
 
+      expectList(browseResult);
+
       // For Radio the above load starts play - so catch this and return
       if (browseResult?.list?.level === 0) {
         log.info("Initial load started playback");
@@ -697,6 +727,7 @@ export class BrowseService {
           item_key: firstItem.item_key,
           zone_or_output_id: zoneId
         });
+        expectList(browseResult);
         loadResult = await this.load({
           hierarchy,
           multi_session_key: multiSessionKey,
@@ -725,6 +756,7 @@ export class BrowseService {
           item_key: firstItem.item_key,
           zone_or_output_id: zoneId
         });
+        expectList(browseResult);
 
         if (!browseResult) {
           log.error(`Playback requested of unsupported id: ${mediaId}`);
@@ -789,6 +821,7 @@ export class BrowseService {
         log.error(`Playback requested of unsupported id: ${mediaId}`);
         return StatusCodes.BadRequest;
       }
+      checkMessage(execResult);
 
       return StatusCodes.Ok;
     } catch (e: unknown) {
@@ -845,10 +878,7 @@ export class BrowseService {
       // The path ends at an action, e.g. a live radio station: browsing its item key already executed it and Roon
       // returns to the root list. There are no play actions to load (same as in playItemById).
       if (resolvedItem.hint === "action") {
-        if (browseResult.action === "message" && browseResult.is_error) {
-          log.error(`Playing '${resolvedItem.title}' failed: ${browseResult.message}`);
-          return StatusCodes.ServerError;
-        }
+        checkMessage(browseResult);
         if (action) {
           log.warn(`Play action '${action}' is not available for '${resolvedItem.title}': started playback`);
         }
@@ -904,12 +934,14 @@ export class BrowseService {
           return StatusCodes.ServerError;
         }
 
-        await this.browse({
-          hierarchy,
-          multi_session_key: multiSessionKey,
-          item_key: firstItem.item_key,
-          zone_or_output_id: zoneId
-        });
+        expectList(
+          await this.browse({
+            hierarchy,
+            multi_session_key: multiSessionKey,
+            item_key: firstItem.item_key,
+            zone_or_output_id: zoneId
+          })
+        );
 
         const loadResult = await this.load({
           hierarchy,
@@ -951,12 +983,14 @@ export class BrowseService {
 
       log.info(`Play action was '${playHeader}' / '${takeAction.title}'`);
 
-      await this.browse({
-        hierarchy,
-        multi_session_key: multiSessionKey,
-        item_key: takeAction.item_key,
-        zone_or_output_id: zoneId
-      });
+      checkMessage(
+        await this.browse({
+          hierarchy,
+          multi_session_key: multiSessionKey,
+          item_key: takeAction.item_key,
+          zone_or_output_id: zoneId
+        })
+      );
 
       return StatusCodes.Ok;
     } catch (e: unknown) {

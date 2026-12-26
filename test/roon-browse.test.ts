@@ -30,6 +30,8 @@ interface Node {
   children?: Node[];
   /** Executing the action returns to the root list, as a Roon Core does for a live radio station. */
   returnsToRoot?: boolean;
+  /** Browsing the item doesn't open a list: Roon returns a message or nothing, and the open lists stay as they are. */
+  answer?: Pick<RoonApiBrowseResponse, "action" | "message" | "is_error">;
 }
 
 const list = (title: string, children: Node[], hint: "list" | "action_list" = "list"): Node => ({
@@ -131,6 +133,10 @@ class FakeRoonBrowse {
           return;
         }
         const node = entry.node;
+        if (node.answer) {
+          cb(NO_ERROR, node.answer);
+          return;
+        }
         // selecting an item closes the lists below its own list
         session.stack.length = levelIndex + 1;
         // the play actions of a tag have no hint
@@ -1383,4 +1389,52 @@ test("playItemById: an album of a search result is wrapped in a list with a sing
     ),
     uc.StatusCodes.ServerError
   );
+});
+
+test("playing an item for which Roon returns a message or nothing doesn't play another item", async (t) => {
+  // the response for an unavailable item, and the recorded one for an item without a function
+  const message = { action: "message", message: "Track is not available", is_error: true } as const;
+  for (const answer of [message, { action: "none" } as const]) {
+    // the first item of the open list could be played
+    const unavailable = { ...playable("Unavailable"), answer };
+    const brokenActions = list("Broken Actions", [{ ...list("Play Album", [], "action_list"), answer }]);
+    const fake = new FakeRoonBrowse(1, list("Explore", [playable("Harvest"), unavailable, brokenActions]));
+    const service = createService(fake);
+    const { items } = (await service.browseAndLoad(
+      { hierarchy: "browse", pop_all: true },
+      0,
+      100
+    )) as BrowseAndLoadResult;
+    for (const title of ["Unavailable", "Broken Actions"]) {
+      const key = items.find((item) => item.title === title)!.item_key!;
+      t.is(await service.playItemById("zone-1", key), uc.StatusCodes.ServerError, `${title} ${answer.action}`);
+      t.is(await service.playItemByPath("zone-1", [title]), uc.StatusCodes.ServerError, `${title} ${answer.action}`);
+    }
+    t.deepEqual(fake.executed, []);
+  }
+});
+
+test("a play action which fails with a message is reported as an error", async (t) => {
+  const failing: Node = {
+    ...action("Play Now"),
+    answer: { action: "message", message: "Playback failed", is_error: true }
+  };
+  const info: Node = { ...action("Play Now"), answer: { action: "message", message: "Added", is_error: false } };
+  const album = (title: string, play: Node) => list(title, [list("Play Album", [play], "action_list")]);
+  const service = createService(
+    new FakeRoonBrowse(1, list("Explore", [album("Failing", failing), album("Info", info)]))
+  );
+  for (const [title, status] of [
+    ["Failing", uc.StatusCodes.ServerError],
+    ["Info", uc.StatusCodes.Ok]
+  ] as const) {
+    const { items } = (await service.browseAndLoad(
+      { hierarchy: "browse", pop_all: true },
+      0,
+      100
+    )) as BrowseAndLoadResult;
+    const key = items.find((item) => item.title === title)!.item_key!;
+    t.is(await service.playItemById("zone-1", key), status, title);
+    t.is(await service.playItemByPath("zone-1", [title]), status, title);
+  }
 });
