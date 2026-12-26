@@ -16,7 +16,7 @@
   "author": "Unfolded Circle",
   "license": "MPL-2.0",
   "dependencies": {
-    "@unfoldedcircle/integration-api": "github:unfoldedcircle/integration-node-library#a6ecadd80d0943f0f2977eeb1a17a0b21db6b606",
+    "@unfoldedcircle/integration-api": "^0.7.0",
     "debug": "^4.4.3",
     "i18next": "^27.2.12",
     "i18next-icu": "^2.7.1",
