@@ -11,6 +11,7 @@ import {
   newEntityFromZone,
   PLAY_MEDIA_ACTIONS
 } from "../src/util.js";
+import { OutputVolumes } from "../src/output-volume.js";
 
 const imageUrl = (imageKey: string) => `http://core/image/${imageKey}`;
 
@@ -36,7 +37,7 @@ function createDriver(): RoonDriver {
     getGroupedOutputs: () => [],
     getZoneOrOutputId: (entityId: string) => entityId,
     setEntityState: () => {},
-    updateEntityAttributes: () => {}
+    outputVolumes: new OutputVolumes({ roonTransport: null, outputVolumeChanged: () => {} })
   };
 }
 

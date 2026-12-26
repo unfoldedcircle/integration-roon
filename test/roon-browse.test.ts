@@ -15,6 +15,7 @@ import { type BrowseAndLoadResult, BrowseService, BrowseState, PATH_SESSION_KEY 
 import { parseSearchMediaType, RoonMediaPlayer, searchMediaType, type RoonDriver } from "../src/media-player.js";
 import { browseSessionKey } from "../src/search-categories.js";
 import { splitMediaPath } from "../src/util.js";
+import { OutputVolumes } from "../src/output-volume.js";
 
 const NO_ERROR: string | false = false;
 const INVALID_ITEM_KEY: string | false = "InvalidItemKey";
@@ -213,7 +214,7 @@ function createPlayer(browseService: BrowseService, entityId = "zone-1"): RoonMe
     getGroupedOutputs: () => [],
     getZoneOrOutputId: (entityId: string) => entityId,
     setEntityState: () => {},
-    updateEntityAttributes: () => {}
+    outputVolumes: new OutputVolumes({ roonTransport: null, outputVolumeChanged: () => {} })
   };
   return new RoonMediaPlayer(entityId, "Living Room", {}, driver);
 }

@@ -139,22 +139,6 @@ export function calculateVolumeNormalized(v: Volume, norm: number): ChangeVolume
 }
 
 /**
- * Calculates the parameters for setting the volume to an absolute native value.
- *
- * @param {Volume} v The Roon volume object.
- * @param {number} nativeValue The native volume value.
- * @returns {ChangeVolumeResult} The change volume command parameters.
- * @throws {Error} If the volume control does not support absolute volume setting.
- */
-export function calculateVolumeAbsolute(v: Volume, nativeValue: number): ChangeVolumeResult {
-  if (v.type === "incremental") {
-    throw new Error("Incremental volume does not support absolute volume setting");
-  }
-
-  return { how: "absolute", value: validVolume(v, nativeValue) };
-}
-
-/**
  * Calculates the percentage (0..100) of the current volume value in the usable range.
  *
  * The volume can be outside the volume limits, e.g. if it was changed on the device: the result is 0 or 100.

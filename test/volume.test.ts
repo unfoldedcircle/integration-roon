@@ -6,7 +6,6 @@ import {
   calculateVolumeUp,
   calculateVolumeDown,
   calculateVolumeNormalized,
-  calculateVolumeAbsolute,
   calculateVolumeToPercentage,
   calculateVolumeAfterSteps,
   calculateValueToPercentage,
@@ -44,9 +43,6 @@ test("incremental volume: up and down", (t) => {
   t.deepEqual(calculateVolumeDown(v), { how: "relative", value: -1 });
 
   t.throws(() => calculateVolumeNormalized(v, 0.5), {
-    message: "Incremental volume does not support absolute volume setting"
-  });
-  t.throws(() => calculateVolumeAbsolute(v, 50), {
     message: "Incremental volume does not support absolute volume setting"
   });
 });
@@ -146,27 +142,6 @@ test("custom volume ranges: up/down/normalized/absolute", (t) => {
       { how: "absolute", value: range.max },
       `Normalized 10 (clamped) for range ${range.min}..${range.max}`
     );
-
-    // Test Volume Absolute (midValue)
-    t.deepEqual(
-      calculateVolumeAbsolute(v, midValue),
-      { how: "absolute", value: midValue },
-      `Absolute midValue for range ${range.min}..${range.max}`
-    );
-
-    // Test Volume Absolute (clamped min)
-    t.deepEqual(
-      calculateVolumeAbsolute(v, range.min - 10),
-      { how: "absolute", value: range.min },
-      `Absolute min-10 for range ${range.min}..${range.max}`
-    );
-
-    // Test Volume Absolute (clamped max)
-    t.deepEqual(
-      calculateVolumeAbsolute(v, range.max + 10),
-      { how: "absolute", value: range.max },
-      `Absolute max+10 for range ${range.min}..${range.max}`
-    );
   }
 });
 
@@ -179,17 +154,6 @@ test("unknown volume type: should default to relative_step", (t) => {
 
   t.deepEqual(calculateVolumeUp(v), { how: "relative_step", value: 1 });
   t.deepEqual(calculateVolumeDown(v), { how: "relative_step", value: -1 });
-});
-
-test("volume absolute without range: should not clamp", (t) => {
-  const v: Volume = {
-    type: "number",
-    value: 50,
-    is_muted: false
-  };
-
-  t.deepEqual(calculateVolumeAbsolute(v, 75), { how: "absolute", value: 75 });
-  t.deepEqual(calculateVolumeAbsolute(v, 25), { how: "absolute", value: 25 });
 });
 
 test("calculateVolumeToPercentage", (t) => {
@@ -231,10 +195,6 @@ for (const file of jsonFiles) {
       t.deepEqual(calculateVolumeNormalized(v, 0.5), { how: "absolute", value: midValue });
       t.deepEqual(calculateVolumeNormalized(v, 0), { how: "absolute", value: min });
       t.deepEqual(calculateVolumeNormalized(v, 1), { how: "absolute", value: max });
-
-      t.deepEqual(calculateVolumeAbsolute(v, midValue), { how: "absolute", value: midValue });
-      t.deepEqual(calculateVolumeAbsolute(v, min - 10), { how: "absolute", value: min });
-      t.deepEqual(calculateVolumeAbsolute(v, max + 10), { how: "absolute", value: max });
 
       // every slider position is a valid value, and shown as the same percentage if there are enough steps
       for (let percent = 0; percent <= 100; percent++) {
