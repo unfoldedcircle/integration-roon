@@ -107,17 +107,25 @@ export class BrowseService {
 
   /**
    * Single Roon browse request. Not serialized: only use within an exclusive operation.
+   *
+   * @param opts Roon browse options.
+   * @param isAction The item key is a play action: Roon executes it and returns to the list containing the played item.
    */
-  private async browse(opts: RoonApiBrowseOptions): Promise<RoonApiBrowseResponse> {
+  private async browse(opts: RoonApiBrowseOptions, isAction = false): Promise<RoonApiBrowseResponse> {
     const response = await roonRequest<RoonApiBrowseResponse>(
       (cb) => this.browseApi.browse(opts, cb),
       this.requestTimeoutMs
     );
     if (response?.action === "list" && response.list) {
       const session = sessionId(opts);
-      // the lists below the new one have been closed by Roon
-      const lists = (this.openLists.get(session) ?? []).slice(0, response.list.level);
-      lists[response.list.level] = { itemKey: opts.item_key, list: response.list };
+      const level = response.list.level;
+      // the lists below the returned one have been closed by Roon
+      const lists = (this.openLists.get(session) ?? []).slice(0, level + 1);
+      // An executed action returns to a list which is still open: it keeps the item key it was opened with. An item can
+      // only open a list below the root, so the root list returned for an item is also the result of an action.
+      if (!isAction && !(opts.item_key && level === 0)) {
+        lists[level] = { itemKey: opts.item_key, list: response.list };
+      }
       this.openLists.set(session, lists);
     }
     return response;
@@ -566,12 +574,15 @@ export class BrowseService {
       }
       log.info(`'${playAction.title}' for '${JSON.stringify(browseResult)}'`);
 
-      const execResult = await this.browse({
-        hierarchy,
-        multi_session_key: multiSessionKey,
-        item_key: playAction.item_key,
-        zone_or_output_id: zoneId
-      });
+      const execResult = await this.browse(
+        {
+          hierarchy,
+          multi_session_key: multiSessionKey,
+          item_key: playAction.item_key,
+          zone_or_output_id: zoneId
+        },
+        true
+      );
 
       if (!execResult) {
         log.error(`Playback requested of unsupported id: ${mediaId}`);

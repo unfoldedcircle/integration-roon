@@ -122,15 +122,13 @@ class FakeRoonBrowse {
         session.stack.length = levelIndex + 1;
         if (node.hint === "action") {
           this.executed.push({ session: name, zone: opts.zone_or_output_id, title: node.title });
-          if (!node.returnsToRoot) {
-            cb(NO_ERROR, { action: "none" });
-            return;
-          }
-          // observed with a Roon Core 2.75: the station starts playing and the root list is returned
-          session.stack = [session.stack[0]!];
+          // observed with Roon Core 2.75 and 2.76: a station returns to the root list, a play action closes its action
+          // list and returns to the list below. That list stays open: its item keys are still valid.
+          session.stack.length = node.returnsToRoot ? 1 : Math.max(1, session.stack.length - 1);
+          const open = session.stack[session.stack.length - 1]!.node;
           cb(NO_ERROR, {
             action: "list",
-            list: { title: session.stack[0]!.node.title, count: session.stack[0]!.node.children?.length ?? 0, level: 0 }
+            list: { title: open.title, count: open.children?.length ?? 0, level: session.stack.length - 1 }
           });
           return;
         }
@@ -288,8 +286,17 @@ const PAGED_TREE: Node = list("Explore", [
     list(
       "Albums",
       ARTISTS.map((name) => playable(`Album of ${name}`))
+    ),
+    // a track opens its play actions directly, without a list in between
+    list(
+      "Tracks",
+      ARTISTS.map((name) => list(`Track of ${name}`, [action("Play Now"), action("Queue")], "action_list"))
     )
-  ])
+  ]),
+  list(
+    "My Live Radio",
+    ARTISTS.map((name) => station(`Radio ${name}`))
+  )
 ]);
 
 /** Browse like the media browser of the Remote: 20 items per page. */
@@ -303,7 +310,7 @@ const browsePage = async (player: RoonMediaPlayer, mediaId: string | undefined, 
 const childId = (media: uc.BrowseMediaItem, title: string) => media.items!.find((i) => i.title === title)!.media_id;
 const titlesOf = (media: uc.BrowseMediaItem) => media.items!.map((i) => i.title);
 
-async function openLibraryList(title: "Artists" | "Albums") {
+async function openLibraryList(title: "Artists" | "Albums" | "Tracks") {
   const fake = new FakeRoonBrowse(1, PAGED_TREE);
   const service = createService(fake);
   const player = createPlayer(service);
@@ -341,6 +348,71 @@ test("paging: an item of a previous page can be played after loading the next pa
     titlesOf(await browsePage(player, listId, 3)),
     ARTISTS.slice(40, 60).map((a) => `Album of ${a}`)
   );
+});
+
+test("paging: items of all pages stay usable after playing a track of the list", async (t) => {
+  const { fake, service, player, listId } = await openLibraryList("Tracks");
+  const page1 = await browsePage(player, listId, 1);
+  const page2 = await browsePage(player, listId, 2);
+  const play = (media: uc.BrowseMediaItem, artist: string) =>
+    service.playItemById("zone-1", childId(media, `Track of ${artist}`)!);
+
+  // the play action returns to the track list, which is still open
+  t.is(await play(page1, "Artist 5"), uc.StatusCodes.Ok);
+  const before = fake.requests.length;
+  const page3 = await browsePage(player, listId, 3);
+  t.deepEqual(
+    fake.requests.slice(before).map((r) => r.type),
+    ["load"]
+  );
+  t.is(await play(page1, "Artist 6"), uc.StatusCodes.Ok);
+  t.is(await play(page2, "Artist 25"), uc.StatusCodes.Ok);
+  t.is(await play(page3, "Artist 45"), uc.StatusCodes.Ok);
+  t.is(fake.executed.length, 4);
+});
+
+test("paging: the list below the root is opened again after playing a live radio station", async (t) => {
+  const player = createPlayer(createService(new FakeRoonBrowse(1, PAGED_TREE)));
+  const listId = childId(await browsePage(player, undefined), "My Live Radio");
+  const page1 = await browsePage(player, listId, 1);
+  t.is(
+    await player["roonDriver"].browseService!.playItemById("zone-1", childId(page1, "Radio Artist 5")!),
+    uc.StatusCodes.Ok
+  );
+  // playing a station closes the station list
+  const page2 = await browsePage(player, listId, 2);
+  t.deepEqual(
+    titlesOf(page2),
+    ARTISTS.slice(20, 40).map((a) => `Radio ${a}`)
+  );
+});
+
+test("paging: a list with the same title and size in its place is not mistaken for the requested one", async (t) => {
+  const tree = list("Explore", [
+    list("Genres", [
+      list("Jazz", [
+        list(
+          "Artists",
+          ARTISTS.map((a) => playable(`Jazz ${a}`))
+        )
+      ]),
+      list("Rock", [
+        list(
+          "Artists",
+          ARTISTS.map((a) => playable(`Rock ${a}`))
+        )
+      ])
+    ])
+  ]);
+  const player = createPlayer(createService(new FakeRoonBrowse(1, tree)));
+  const genres = await browsePage(player, childId(await browsePage(player, undefined), "Genres"));
+  const jazz = await browsePage(player, childId(genres, "Jazz"));
+  const jazzArtists = childId(jazz, "Artists");
+  await browsePage(player, jazzArtists, 1);
+  const rock = await browsePage(player, childId(genres, "Rock"));
+  await browsePage(player, childId(rock, "Artists"), 1);
+  // the Jazz list was closed, and can't be opened again with its old key: an error, but never the Rock artists
+  await t.throwsAsync(browsePage(player, jazzArtists, 2), { message: /400/ });
 });
 
 test("paging: the next page can be loaded after returning from an item", async (t) => {

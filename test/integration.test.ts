@@ -696,6 +696,47 @@ test.serial("media browsing with item keys", async (t) => {
   t.is(response.code, 400);
 });
 
+test.serial("media browsing: items of all loaded pages can be played and browsed", async (t) => {
+  const { core, remote } = await start(t);
+  const tracks = Array.from({ length: 50 }, (_, i) => ({
+    title: `Track ${i + 1}`,
+    hint: "action_list" as const,
+    length: 200,
+    children: [{ title: "Play Now", hint: "action" as const }]
+  }));
+  core.library.children!.find((c) => c.title === "Playlists")!.children = [
+    { title: "Long", hint: "list", children: tracks }
+  ];
+  type Item = Record<string, string>;
+  const browse = async (item?: Item, page = 1) => {
+    const response = await remote.request("browse_media", {
+      entity_id: LIVING,
+      media_id: item?.media_id,
+      media_type: item?.media_type,
+      paging: { page, limit: 20 }
+    });
+    t.is(response.code, 200);
+    return response.msg_data.media.items as Item[];
+  };
+  const play = (item: Item) =>
+    remote.command(LIVING, "play_media", { media_id: item.media_id, media_type: item.media_type });
+
+  const playlists = await browse((await browse()).find((i) => i.title === "Playlists"));
+  const page1 = await browse(playlists[0], 1);
+  const page2 = await browse(playlists[0], 2);
+  t.is(await play(page1[4]!), 200);
+  // continue scrolling after playing, then use items of all pages
+  const page3 = await browse(playlists[0], 3);
+  t.is(page3[0]!.title, "Track 41");
+  t.is(await play(page1[5]!), 200);
+  t.is(await play(page2[5]!), 200);
+  t.is(await play(page3[5]!), 200);
+  t.deepEqual(
+    core.played.map((p) => p.path.at(-2)),
+    ["Track 5", "Track 6", "Track 26", "Track 46"]
+  );
+});
+
 test.serial("the play queue can be browsed and playback continued from a queue item", async (t) => {
   const { core, remote } = await start(t);
   core.queues.set(LIVING, [
