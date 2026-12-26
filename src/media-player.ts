@@ -1033,12 +1033,15 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
    * Returns as soon as the value is queued.
    */
   async setVolumeNormalized(norm: number): Promise<uc.StatusCodes> {
-    const output = this.roonDriver.getDefaultZoneOutput(this.id);
-    const v = this.ensureVolume(output);
+    const output = this.ensureOutput();
+    const v = output.volume;
+    if (!v || v.type === "incremental") {
+      return this.ignoreVolumeCommand(output, v ? "setting a volume level" : "volume control");
+    }
 
     try {
       const { value } = calculateVolumeNormalized(v, norm);
-      return this.queueVolumeAbsolute(output!, v, value);
+      return this.queueVolumeAbsolute(output, v, value);
     } catch (e) {
       log.error((e as Error).message);
       if ((e as Error).message.includes("range")) {
@@ -1054,12 +1057,15 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
    * Returns as soon as the value is queued.
    */
   async setVolumeAbsolute(nativeValue: number): Promise<uc.StatusCodes> {
-    const output = this.roonDriver.getDefaultZoneOutput(this.id);
-    const v = this.ensureVolume(output);
+    const output = this.ensureOutput();
+    const v = output.volume;
+    if (!v || v.type === "incremental") {
+      return this.ignoreVolumeCommand(output, v ? "setting a volume level" : "volume control");
+    }
 
     try {
       const { value } = calculateVolumeAbsolute(v, nativeValue);
-      return this.queueVolumeAbsolute(output!, v, value);
+      return this.queueVolumeAbsolute(output, v, value);
     } catch (e) {
       log.error((e as Error).message);
       return uc.StatusCodes.ServiceUnavailable;
@@ -1073,11 +1079,15 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
    * attribute.
    */
   private queueVolumeSteps(delta: number): uc.StatusCodes {
-    const output = this.roonDriver.getDefaultZoneOutput(this.id);
-    const v = this.ensureVolume(output);
-    this.queueOutputVolumeSteps(output!, v, delta, true);
+    const output = this.ensureOutput();
+    const groupedOutputs = this.groupedVolumeOutputs(output);
+    if (output.volume) {
+      this.queueOutputVolumeSteps(output, output.volume, delta, true);
+    } else if (groupedOutputs.length === 0) {
+      return this.ignoreVolumeCommand(output, "volume control");
+    }
 
-    for (const grouped of this.groupedVolumeOutputs(output!)) {
+    for (const grouped of groupedOutputs) {
       this.queueOutputVolumeSteps(grouped, grouped.volume!, delta, false);
     }
     return uc.StatusCodes.Ok;
@@ -1222,17 +1232,25 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     await roonCall((cb) => transport.change_volume(outputId, how, value, cb));
   }
 
-  private ensureVolume(output: Output | undefined): Volume {
+  private ensureOutput(): Output {
+    const output = this.roonDriver.getDefaultZoneOutput(this.id);
     if (!output) {
       log.error(`No default output available`);
       throw new Error("ServiceUnavailable");
     }
-    const v = output.volume;
-    if (v == null) {
-      log.error("Output '%s' has no volume control: %s", output.display_name, JSON.stringify(output));
-      throw new Error("ServiceUnavailable");
-    }
-    return v;
+    return output;
+  }
+
+  /**
+   * Acknowledge a volume command which the output doesn't support, without doing anything.
+   *
+   * The volume control of an output can be removed at any time in the Roon audio settings. The volume features of the
+   * entity are updated, but the Remote might still send volume commands, e.g. in the sequence of an activity: an error
+   * would be shown to the user every time.
+   */
+  private ignoreVolumeCommand(output: Output, unsupported: string): uc.StatusCodes {
+    log.info("Ignoring volume command: output '%s' doesn't support %s", output.display_name, unsupported);
+    return uc.StatusCodes.Ok;
   }
 
   /**

@@ -452,7 +452,10 @@ test.serial("a volume control which is added after the setup is offered on the R
   const features = async () =>
     volumeFeaturesOf((await remote.availableEntities()).find((e) => e.entity_id === KITCHEN)!.features as string[]);
   t.deepEqual(await features(), []);
-  t.is(await remote.command(KITCHEN, "volume_up"), 503);
+  // the Remote might still send volume commands, e.g. in a sequence: they are ignored
+  t.is(await remote.command(KITCHEN, "volume_up"), 200);
+  t.is(await remote.command(KITCHEN, "volume", { volume: 30 }), 200);
+  t.is(core.requestsOf("change_volume").length, 0);
 
   // fixed volume -> device volume
   const since = remote.events.length;
