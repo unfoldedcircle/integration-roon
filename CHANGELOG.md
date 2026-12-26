@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 _Changes in the next release_
 
+### Fixed
+
+- Media browsing: items of an already loaded page could no longer be opened or played ("Bad request") after the next page of a long list was loaded.
+
 ---
 
 ## 0.8.0 - 2026-12-16
