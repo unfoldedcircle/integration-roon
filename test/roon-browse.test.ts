@@ -23,7 +23,7 @@ const INVALID_LEVEL: string | false = "InvalidLevel";
 
 interface Node {
   title: string;
-  hint: "list" | "action" | "action_list";
+  hint?: "list" | "action" | "action_list";
   children?: Node[];
   /** Executing the action returns to the root list, as a Roon Core does for a live radio station. */
   returnsToRoot?: boolean;
@@ -45,6 +45,13 @@ const TREE: Node = list("Explore", [
   list("My Live Radio", [station("BBC Radio 1"), station("Radio Swiss Jazz")]),
   list("Genres", [list("Electronic", []), list("Pop/Rock", []), list("Jazz", [])])
 ]);
+
+const listOf = (node: Node, level: number): List => ({
+  title: node.title,
+  count: node.children?.length ?? 0,
+  level,
+  hint: node.hint === "action_list" ? "action_list" : undefined
+});
 
 /** An open list of a browse session. */
 interface Level {
@@ -121,7 +128,8 @@ class FakeRoonBrowse {
         const node = entry.node;
         // selecting an item closes the lists below its own list
         session.stack.length = levelIndex + 1;
-        if (node.hint === "action") {
+        // the play actions of a tag have no hint
+        if (node.hint === "action" || (!node.hint && entry.level.node.hint === "action_list")) {
           this.executed.push({ session: name, zone: opts.zone_or_output_id, title: node.title });
           this.executedNodes.push(node);
           // observed with Roon Core 2.75 and 2.76: a station returns to the root list, a play action closes its action
@@ -130,7 +138,7 @@ class FakeRoonBrowse {
           const open = session.stack[session.stack.length - 1]!.node;
           cb(NO_ERROR, {
             action: "list",
-            list: { title: open.title, count: open.children?.length ?? 0, level: session.stack.length - 1 }
+            list: listOf(open, session.stack.length - 1)
           });
           return;
         }
@@ -139,7 +147,7 @@ class FakeRoonBrowse {
       const top = session.stack[session.stack.length - 1]!.node;
       cb(NO_ERROR, {
         action: "list",
-        list: { title: top.title, count: top.children?.length ?? 0, level: session.stack.length - 1 }
+        list: listOf(top, session.stack.length - 1)
       });
     }, this.delayMs);
   }
@@ -396,6 +404,34 @@ async function openStations(tree = PAGED_TREE) {
   const listId = childId(await browsePage(player, undefined), "My Live Radio");
   return { fake, service, player, listId };
 }
+
+test("playItemById: the play actions of a tag have no hint", async (t) => {
+  const playTag = list("Play Tag", [{ title: "Shuffle" }, { title: "Start Radio" }], "action_list");
+  const fake = new FakeRoonBrowse(1, list("Explore", [list("Favorites", [playTag, playable("Harvest")])]));
+  const service = createService(fake);
+  const { items } = await service.browseAndLoad({ hierarchy: "browse", pop_all: true }, 0, 20);
+  const tagKey = items[0]!.item_key!;
+  t.is(await service.playItemById("zone-1", tagKey), uc.StatusCodes.Ok);
+
+  // the item to play the tag, as shown by a previous driver version
+  const tag = await service.browseAndLoad({ hierarchy: "browse", item_key: tagKey }, 0, 20);
+  t.is(await service.playItemById("zone-1", tag.items[0]!.item_key!), uc.StatusCodes.Ok);
+  t.deepEqual(
+    fake.executed.map((e) => e.title),
+    ["Shuffle", "Shuffle"]
+  );
+});
+
+test("playItemById: an item without a hint in a regular list is not executed", async (t) => {
+  // returned by Roon for a smart playlist
+  const fake = new FakeRoonBrowse(1, list("Explore", [list("Smart playlist", [{ title: "Not Found" }])]));
+  const service = createService(fake);
+  const { items } = await service.browseAndLoad({ hierarchy: "browse", pop_all: true }, 0, 20);
+  t.not(await service.playItemById("zone-1", items[0]!.item_key!), uc.StatusCodes.Ok);
+  t.is(fake.executed.length, 0);
+  // only opened to look for a play action
+  t.is(fake.requests.filter((r) => r.type === "browse").length, 2);
+});
 
 test("live radio: other stations of all loaded pages can be played after playing a station", async (t) => {
   const { fake, service, player, listId } = await openStations();

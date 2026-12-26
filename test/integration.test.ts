@@ -12,7 +12,14 @@ import test, { type ExecutionContext } from "ava";
 import net from "net";
 import type { Zone } from "node-roon-api";
 import { startDriver, type DriverHandle } from "./helpers/driver-harness.js";
-import { createZone, FakeRoonCore, nowPlayingRadio, nowPlayingTrack, queueItem } from "./helpers/fake-roon-core.js";
+import {
+  createZone,
+  FakeRoonCore,
+  nowPlayingRadio,
+  nowPlayingTrack,
+  queueItem,
+  tag
+} from "./helpers/fake-roon-core.js";
 import { RemoteClient } from "./helpers/remote-client.js";
 
 const LIVING = "1601living";
@@ -753,6 +760,41 @@ test.serial("media browsing: another live radio station can be played from the s
   t.deepEqual(
     core.played.map((p) => p.path.at(-1)),
     [...titles, ...titles]
+  );
+});
+
+test.serial("media browsing: tags can be played by item key and by path", async (t) => {
+  const { core, remote } = await start(t);
+  const library = core.library.children!.find((c) => c.title === "Library")!;
+  const albums = library.children!.find((c) => c.title === "Albums")!.children!;
+  library.children!.push({ title: "Tags", hint: "list", children: [tag("Favorites", [albums[0]!])] });
+  const browse = async (item?: Record<string, string>) =>
+    (
+      await remote.request("browse_media", {
+        entity_id: LIVING,
+        media_id: item?.media_id,
+        media_type: item?.media_type,
+        paging: { page: 1, limit: 20 }
+      })
+    ).msg_data.media.items as Record<string, string>[];
+  const child = async (title: string, parent?: Record<string, string>) =>
+    (await browse(parent)).find((i) => i.title === title)!;
+
+  const favorites = await child("Favorites", await child("Tags", await child("Library")));
+  // the play action is not listed
+  t.deepEqual(
+    (await browse(favorites)).map((i) => i.title),
+    ["Harvest"]
+  );
+  const play = (mediaId: string, mediaType?: string) =>
+    remote.command(LIVING, "play_media", { media_id: mediaId, media_type: mediaType });
+  t.is(await play(favorites.media_id!, favorites.media_type), 200);
+  t.is(await play("Library/Tags/Favorites"), 200);
+  // a stored path of the play action itself
+  t.is(await play("Library/Tags/Favorites/Play Tag"), 200);
+  t.deepEqual(
+    core.played.map((p) => p.path.slice(-3)),
+    Array(3).fill(["Favorites", "Play Tag", "Shuffle"])
   );
 });
 

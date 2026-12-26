@@ -51,6 +51,7 @@ const EXCLUDE_ITEMS = [
   "Add Next",
   "Play Radio",
   "Play Work",
+  "Play Tag",
   "Settings",
   "Search",
   "Search Tidal",

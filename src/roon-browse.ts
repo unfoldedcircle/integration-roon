@@ -578,7 +578,7 @@ export class BrowseService {
         log.error(`No items found for id: ${mediaId}`);
         return StatusCodes.NotFound;
       }
-      let hint = firstItem.hint;
+      let hint = effectiveHint(firstItem, browseResult.list);
 
       // An album of a search result is a list with the album as its only item: the play actions are one level deeper.
       if (hint === "list" && browseResult.list?.count === 1 && firstItem.item_key) {
@@ -600,7 +600,7 @@ export class BrowseService {
           log.error(`No items found for id: ${mediaId}`);
           return StatusCodes.NotFound;
         }
-        hint = firstItem.hint;
+        hint = effectiveHint(firstItem, browseResult.list);
       }
 
       if (hint !== "action" && hint !== "action_list") {
@@ -635,7 +635,7 @@ export class BrowseService {
           log.error(`No items found for id: ${mediaId}`);
           return StatusCodes.NotFound;
         }
-        hint = firstItem.hint;
+        hint = effectiveHint(firstItem, browseResult.list);
       }
 
       if (hint !== "action") {
@@ -759,7 +759,8 @@ export class BrowseService {
       }
 
       // First item should be the action/action_list for playing this item (eg Play Genre, Play Artist, Play Album)
-      if (firstItem.hint !== "action_list" && firstItem.hint !== "action") {
+      const firstHint = effectiveHint(firstItem, browseResult.list);
+      if (firstHint !== "action_list" && firstHint !== "action") {
         log.error(
           `Found media does not have playable action_list hint='${firstItem.hint}' '${items.map((i) => i.title).join(", ")}'`
         );
@@ -990,6 +991,15 @@ export class BrowseService {
 /** Identifier of the Roon browse session used by a request. */
 function sessionId(opts: RoonApiBrowseOptions): string {
   return `${opts.hierarchy}|${opts.multi_session_key ?? ""}`;
+}
+
+/**
+ * The hint of an item in a list.
+ *
+ * Roon returns the play actions of a tag without a hint: an item with an item key in an action list is an action.
+ */
+function effectiveHint(item: Item, list: List | undefined): Item["hint"] {
+  return item.hint || (list?.hint === "action_list" && item.item_key ? "action" : item.hint);
 }
 
 /** True if the item has an item key and a hint that allows browsing into it or playing it. */

@@ -150,6 +150,16 @@ const playActions = (): BrowseNode[] => [
   { title: "Start Radio", hint: "action" }
 ];
 
+/** A tag as returned by a real Core: the play actions have no hint. */
+export function tag(title: string, children: BrowseNode[]): BrowseNode {
+  const actions: BrowseNode[] = [{ title: "Shuffle" }, { title: "Start Radio" }];
+  return {
+    title,
+    hint: "list",
+    children: [{ title: "Play Tag", hint: "action_list", children: actions }, ...children]
+  };
+}
+
 const track = (title: string, artist: string): BrowseNode => ({
   title,
   subtitle: artist,
@@ -853,7 +863,10 @@ export class FakeRoonCore {
       }
       session.length = levelIndex + 1;
 
-      if (node.hint === "action") {
+      // the play actions of a tag have no hint
+      const isAction =
+        node.hint === "action" || (node.hint === undefined && session[levelIndex]!.node.hint === "action_list");
+      if (isAction) {
         this.executeAction(session, node, body.zone_or_output_id as string | undefined);
         const parent = session[session.length - 1]!.node;
         if (parent.hint === "action_list") {
