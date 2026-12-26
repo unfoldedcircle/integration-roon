@@ -788,6 +788,13 @@ test.serial("media browsing: tags can be played by item key and by path", async 
   );
   const play = (mediaId: string, mediaType?: string) =>
     remote.command(LIVING, "play_media", { media_id: mediaId, media_type: mediaType });
+  // Roon only has the actions "Shuffle" and "Start Radio" for a tag: it's not played instead of adding it to the queue
+  for (const action of ["ADD_TO_QUEUE", "PLAY_NEXT"]) {
+    const params = { media_id: favorites.media_id, media_type: favorites.media_type, action };
+    t.is(await remote.command(LIVING, "play_media", params), 404);
+  }
+  t.is(core.played.length, 0);
+
   t.is(await play(favorites.media_id!, favorites.media_type), 200);
   t.is(await play("Library/Tags/Favorites"), 200);
   // a stored path of the play action itself
@@ -965,6 +972,17 @@ test.serial("play media with an item key and with a path", async (t) => {
     path: ["Library", "Albums", "Harvest", "Play Album", "Play Now"]
   });
   await remote.waitForState(KITCHEN, "PLAYING", { since });
+
+  // the play action is also used for item keys: nothing is played immediately
+  for (const [action, title] of [
+    ["ADD_TO_QUEUE", "Queue"],
+    ["PLAY_NEXT", "Add Next"],
+    ["PLAY_NOW", "Play Now"]
+  ]) {
+    const params = { media_id: album.media_id, media_type: album.media_type, action };
+    t.is(await remote.command(KITCHEN, "play_media", params), 200);
+    t.deepEqual(core.played.at(-1)?.path, ["Library", "Albums", "Harvest", "Play Album", title!]);
+  }
 
   // paths: stable IDs which can be stored in a button mapping
   const pathRoot = await browse(undefined, true);

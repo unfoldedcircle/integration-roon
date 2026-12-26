@@ -565,6 +565,41 @@ test("playItemById: an item without a hint in a regular list is not executed", a
   t.is(fake.requests.filter((r) => r.type === "browse").length, 2);
 });
 
+test("playItemById: play action of tracks, albums and search results", async (t) => {
+  const track = list("Track", [action("Play Now"), action("Add Next"), action("Queue")], "action_list");
+  const fake = new FakeRoonBrowse(0, list("Explore", [track, playable("Album"), action("Station")]));
+  // an album of a search result is a list with the album as its only item
+  fake.searchResult = () => [list("Album", [playable("Album")])];
+  const service = createService(fake);
+  const root = await browsePage(createPlayer(service), undefined);
+  const play = (title: string, playAction?: string) =>
+    service.playItemById("zone-1", childId(root, title)!, "browse", browseSessionKey("zone-1"), playAction);
+
+  for (const playAction of ["Queue", "Add Next", "Play Now", undefined]) {
+    t.is(await play("Track", playAction), uc.StatusCodes.Ok);
+    t.is(fake.executed.at(-1)?.title, playAction ?? "Play Now");
+  }
+  t.is(await play("Album", "Queue"), uc.StatusCodes.Ok);
+  t.is(fake.executed.at(-1)?.title, "Queue");
+
+  // not offered by Roon: nothing is played
+  const executed = fake.executed.length;
+  t.is(await play("Album", "Add Next"), uc.StatusCodes.NotFound);
+  t.is(fake.executed.length, executed);
+  // and the shown list is still usable
+  t.is(await play("Album"), uc.StatusCodes.Ok);
+  t.is(fake.executed.at(-1)?.title, "Play Now");
+
+  // a live radio station is an action itself
+  t.is(await play("Station", "Queue"), uc.StatusCodes.Ok);
+  t.is(fake.executed.at(-1)?.title, "Station");
+
+  const result = (await service.fullTextSearch("a", 0, 10)) as BrowseAndLoadResult;
+  const found = result.items[0]!.item_key!;
+  t.is(await service.playItemById("zone-1", found, "search", undefined, "Queue"), uc.StatusCodes.Ok);
+  t.is(fake.executed.at(-1)?.title, "Queue");
+});
+
 test("smart playlist: the message returned by Roon can't be browsed or played", async (t) => {
   const fake = new FakeRoonBrowse(
     1,
