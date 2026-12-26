@@ -106,8 +106,8 @@ type Playback = "playing" | "paused" | "none";
 /**
  * The volume balance group volume changes are based on: volume in percent by output ID.
  *
- * The volumes are not calculated from the previous change: scaling down and up again is not symmetric, the volumes of
- * the players would become more and more equal. This also restores the balance after the group volume was 0.
+ * The volumes are not calculated from the previous change: a volume limited to 100, or a group volume of 0, would lose the
+ * balance.
  */
 type GroupBalance = ReadonlyMap<string, number>;
 
@@ -135,20 +135,17 @@ function stepPercent(v: Volume): number {
 }
 
 /**
- * Volume of a group member after changing the group volume: every member moves proportionally towards 0 or 100, so all
- * members are at 0 if the group is at 0, and at 100 if the group is at 100.
+ * Volume of a group member after changing the group volume: all members are multiplied by the same factor, limited to 100.
+ *
+ * All members are at 0 if the group is at 0. If the group is at 100, only the loudest member is at 100.
  *
  * @param level Volume of the member in percent.
  * @param from Current group volume in percent.
  * @param to New group volume in percent.
  */
 export function scaleGroupLevel(level: number, from: number, to: number): number {
-  let result: number;
-  if (to <= from) {
-    result = from > 0 ? (level * to) / from : 0;
-  } else {
-    result = 100 - ((100 - level) * (100 - to)) / (100 - from);
-  }
+  // no factor from 0: all members which are switched on are at 0, and get the same volume
+  const result = from > 0 ? (level * to) / from : Math.max(level, to);
   // a member can be louder than the group volume if it is switched off
   return Math.min(100, Math.max(0, result));
 }

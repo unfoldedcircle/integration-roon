@@ -194,19 +194,19 @@ test.serial("one group volume step after a switched-off member is switched on is
   t.is((await remote.entityStates())[LIVING]!.group_volume, 40);
   t.is(await command(LIVING, "group_volume_up"), 200);
   await delay(400);
-  t.deepEqual(volumes(LIVING, BATH), [41, 80]);
+  t.deepEqual(volumes(LIVING, BATH), [41, 82]);
 
   // the bath is switched on: it is the loudest member now
   core.changeZone(out(BATH), (zone) => {
     zone.outputs.find((o) => o.output_id === out(BATH))!.source_controls = standby("selected") as never;
   });
-  await remote.waitForAttributes(LIVING, (a) => a.group_volume === 80);
+  await remote.waitForAttributes(LIVING, (a) => a.group_volume === 82);
 
   t.is(await command(LIVING, "group_volume_up"), 200);
   await delay(400);
-  // one step of the loudest member: 80 -> 81. The living room moves proportionally towards 100: 41 -> 44
-  t.deepEqual(volumes(LIVING, BATH), [44, 81]);
-  t.is((await remote.entityStates())[LIVING]!.group_volume, 81);
+  // one step of the loudest member: 82 -> 83. The living room keeps the balance: 41 -> 41.5
+  t.deepEqual(volumes(LIVING, BATH), [42, 83]);
+  t.is((await remote.entityStates())[LIVING]!.group_volume, 83);
 });
 
 test.serial("one group volume step after the loudest member is switched off is one step", async (t) => {

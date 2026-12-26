@@ -359,11 +359,14 @@ test.serial("invalid group commands", async (t) => {
   }
 });
 
-test("scaleGroupLevel: proportional towards 0 and 100", (t) => {
+test("scaleGroupLevel: the same factor for all members", (t) => {
   t.is(scaleGroupLevel(20, 40, 20), 10);
   t.is(scaleGroupLevel(20, 40, 0), 0);
-  t.is(scaleGroupLevel(20, 40, 100), 100);
-  t.is(scaleGroupLevel(20, 40, 70), 60);
+  t.is(scaleGroupLevel(20, 40, 100), 50);
+  // louder than the group: switched off
+  t.is(scaleGroupLevel(60, 40, 80), 100);
+  t.is(scaleGroupLevel(60, 0, 30), 60);
+  t.is(scaleGroupLevel(20, 40, 70), 35);
   t.is(scaleGroupLevel(40, 40, 70), 70);
   t.is(scaleGroupLevel(0, 0, 30), 30);
   t.is(scaleGroupLevel(100, 100, 50), 50);
@@ -402,7 +405,7 @@ test.serial("group volume: the balance is kept for all members, also after 0", a
   t.is(await command(LIVING, "group_volume", { volume: 40 }), 200);
   await expectVolumes(40, 20);
   t.is(await command(LIVING, "group_volume", { volume: 100 }), 200);
-  await expectVolumes(100, 100);
+  await expectVolumes(100, 50);
   t.is(await command(LIVING, "group_volume", { volume: 40 }), 200);
   await expectVolumes(40, 20);
 
@@ -442,9 +445,9 @@ test.serial("group volume: the volume limit of a player set in Roon is its 100 %
   t.is(await command(KITCHEN, "group_volume", { volume: 40 }), 200);
   await expectVolumes(40, 20, 10);
   t.is(await command(LIVING, "group_volume", { volume: 100 }), 200);
-  await expectVolumes(100, 50, 100);
+  await expectVolumes(100, 50, 25);
   t.is(await command(LIVING, "group_volume_up"), 200);
-  await expectVolumes(100, 50, 100);
+  await expectVolumes(100, 50, 25);
   t.is(await command(LIVING, "group_volume", { volume: 80 }), 200);
   await expectVolumes(80, 40, 20);
 
