@@ -13,6 +13,7 @@ _Changes in the next release_
 
 - Media browsing: items of an already loaded page could no longer be opened or played ("Bad request") after the next page of a long list was loaded.
 - Media browsing: another live radio station can be played from the same list, without opening the list again ([#150](https://github.com/unfoldedcircle/integration-roon/issues/150)).
+- Media browsing: tags can be played. The item "Play Tag" is hidden, like the play actions of albums and playlists ([#155](https://github.com/unfoldedcircle/integration-roon/issues/155)).
 
 ---
 
