@@ -54,10 +54,19 @@ The media browser shows the play queue of the zone as its first entry, "Queue". 
 playing. Selecting a track continues playback from there. The queue is read-only: the Roon API has no functions to
 remove or reorder queue items.
 
-## Smart playlists
+## Browsing and playing media
 
-Roon smart playlists are listed in the media browser, but they can't be opened or played: the Roon API returns "Not
-Found" instead of the tracks. As a workaround, add the tracks to a regular playlist in Roon.
+Some behavior is defined by the Roon API and can't be changed by the integration:
+
+- **Smart playlists** are listed in the media browser, but they can't be opened or played: the Roon API returns "Not
+  Found" instead of the tracks. As a workaround, add the tracks to a regular playlist in Roon.
+- **Artists, composers, genres and tags** always start shuffled: Roon only offers _Shuffle_ and _Start Radio_ for them.
+  To play in order, open the item and play an album or a track.
+- **Restart of the Roon Core**: items of a list which was opened before the restart can't be used anymore, because Roon
+  assigns new item IDs. Open the list again. A lost connection, e.g. during standby, doesn't affect open lists.
+
+If two Remotes browse with the same media-player entity, they share one browse session in Roon: a list can become invalid
+when the other Remote opens another one, and has to be opened again. Different entities don't affect each other.
 
 ## Simple commands
 
