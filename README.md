@@ -28,7 +28,7 @@ communicates with JSON messages over WebSocket.
 - **Settings** on the zones screen:
   - _Volume step per key press_: device volume steps per volume up / down command, 0 = automatic.
   - _Volume up / down and mute change all outputs of a grouped zone_: off by default, each entity then controls the
-    volume of its own output.
+    volume of its own output. This setting will be removed in a future version, see [speaker groups](#speaker-groups).
 
 Changes are only applied when the setup completes; an aborted or failed setup keeps the existing configuration. The
 actions which forget the Roon pairing are the exception: the extension has to be enabled in Roon again.
@@ -64,8 +64,10 @@ changed in the Roon apps at any time.
   remaining players continue and the primary is paused.
 - The playback is interrupted for one to two seconds by every change. This is how Roon works.
 - Roon has no group volume. The integration uses the volume of the loudest player which is switched on, and keeps the
-  balance between the players when it is changed. The setup option for the volume of a grouped zone is independent of
-  it: it only applies to the normal volume up / down and mute commands of a player.
+  balance between the players when it is changed.
+- The setting "Volume up / down and mute change all outputs of a grouped zone" is independent of the group volume: it only
+  applies to the normal volume up / down and mute commands of a player. It is kept as long as the user interface of the
+  Remote doesn't support the group volume, and will be removed afterwards.
 
 ## Play queue
 
