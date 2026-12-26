@@ -791,15 +791,17 @@ export class FakeRoonCore {
         }
         const value = body.value as number;
         const current = volume.value ?? 0;
-        let next = current;
         if (body.how === "absolute") {
-          next = value;
-        } else if (body.how === "relative") {
-          next = current + value;
-        } else {
-          next = current + value * (volume.step ?? 1);
+          // a real Core neither rounds nor clamps absolute values, also not to the volume limits set in Roon
+          volume.value = value;
+          return;
         }
-        volume.value = Math.min(volume.max ?? 100, Math.max(volume.min ?? 0, next));
+        const next = current + value * (body.how === "relative" ? 1 : (volume.step ?? 1));
+        const limited =
+          value > 0
+            ? Math.min(volume.hard_limit_max ?? volume.max ?? 100, next)
+            : Math.max(volume.hard_limit_min ?? volume.min ?? 0, next);
+        volume.value = Number(limited.toFixed(6));
       });
       if (this.volumeDelayMs > 0) {
         setTimeout(() => apply(socket, req), this.volumeDelayMs);

@@ -38,6 +38,7 @@ actions which forget the Roon pairing are the exception: the extension has to be
 Each media-player entity controls one Roon output (a speaker or audio device). A Roon zone with several grouped outputs
 is represented by one entity per output: all of them show what the group is playing, each with its own volume.
 
+- **Volume**: 0 to 100 % is the range between the volume limits set in Roon. The comfort limit can be exceeded.
 - **Setup** lists all outputs of the Roon Core. Only the selected ones get an entity. An output which is not selected
   is not offered again until it is selected in a later setup.
 - **New outputs** which appear after the setup, e.g. a new endpoint or one that was switched off during setup, are

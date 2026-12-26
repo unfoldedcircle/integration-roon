@@ -435,6 +435,48 @@ test("command: volume steps are dropped when Roon is no longer paired", async (t
   t.deepEqual(calls[1]?.args, ["output-1", "relative_step", -1]);
 });
 
+test("command: volume commands are ignored if the output has no volume control", async (t) => {
+  const out = output();
+  out.volume = undefined;
+  const { player, calls, attributeUpdates } = createPlayer({ output: out });
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeDown), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.Volume, { volume: 20 }), uc.StatusCodes.Ok);
+  t.is(calls.length, 0);
+  t.deepEqual(attributeUpdates, []);
+  // an invalid parameter is still an error
+  t.is(await player.command(uc.MediaPlayerCommands.Volume, { volume: 101 }), uc.StatusCodes.BadRequest);
+});
+
+test("command: setting a volume level is ignored if the output only has + and -", async (t) => {
+  const out = output();
+  out.volume = { type: "incremental", is_muted: false };
+  const { player, calls, attributeUpdates } = createPlayer({ output: out });
+  t.is(await player.command(uc.MediaPlayerCommands.Volume, { volume: 20 }), uc.StatusCodes.Ok);
+  t.is(calls.length, 0);
+  t.deepEqual(attributeUpdates, []);
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.deepEqual(calls[0]?.args, ["output-1", "relative", 1]);
+});
+
+test("command: group volume setting: volume steps change the grouped outputs if the own output has no volume control", async (t) => {
+  const out = output();
+  out.volume = undefined;
+  const other = output();
+  other.output_id = "output-2";
+  const { player, calls, attributeUpdates } = createPlayer({
+    output: out,
+    groupedOutputs: [other],
+    groupVolume: true
+  });
+  t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
+  t.deepEqual(
+    calls.map((c) => c.args),
+    [["output-2", "relative_step", 1]]
+  );
+  t.deepEqual(attributeUpdates, []);
+});
+
 test("command: volume commands without an output return ServiceUnavailable", async (t) => {
   const { player, calls } = createPlayer({});
   t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.ServiceUnavailable);

@@ -19,7 +19,7 @@ import type { Output, Volume, Zone } from "node-roon-api";
 import type RoonApiTransport from "node-roon-api-transport";
 import log from "./loggers.js";
 import { delay, mapRoonErrorToStatusCode, roonCall, type RoonCallback } from "./util.js";
-import { calculateStepCount, clampVolume } from "./volume.js";
+import { calculateStepCount, calculateVolumeNormalized, volumeRange } from "./volume.js";
 import { type VolumeRequest, VolumeCoalescer } from "./volume-coalescer.js";
 import { findZoneOutput } from "./zone-mapping.js";
 
@@ -106,26 +106,19 @@ interface GroupBalance {
   levels: Map<string, number>;
 }
 
-/** The volume in percent without rounding, or undefined if the output has no volume level. */
-function volumeLevel(v: Volume | undefined | null, value = v?.value): number | undefined {
-  if (!v || v.type === "incremental" || v.min === undefined || v.max === undefined || value === undefined) {
+/** The volume in percent of the usable range without rounding, or undefined if the output has no volume level. */
+function volumeLevel(v: Volume | undefined | null): number | undefined {
+  const range = v ? volumeRange(v) : undefined;
+  if (!range || v?.value === undefined || range.max <= range.min) {
     return undefined;
   }
-  const range = v.max - v.min;
-  return range > 0 ? Math.min(100, Math.max(0, ((value - v.min) / range) * 100)) : undefined;
+  return Math.min(100, Math.max(0, ((v.value - range.min) / (range.max - range.min)) * 100));
 }
 
-/** One device step in percent of the volume range. */
+/** One device step in percent of the usable range. */
 function stepPercent(v: Volume): number {
-  return ((v.step || 1) / (v.max! - v.min!)) * 100;
-}
-
-/** The native volume of a level in percent, rounded to the step size of the output. */
-function nativeVolume(v: Volume, percent: number): number {
-  const step = v.step || 1;
-  const steps = Math.round(((v.max! - v.min!) * percent) / 100 / step);
-  // avoid floating point artefacts with fractional step sizes
-  return clampVolume(v, Number((v.min! + steps * step).toFixed(6)));
+  const range = volumeRange(v);
+  return range && range.max > range.min ? ((v.step || 1) / (range.max - range.min)) * 100 : 0;
 }
 
 /**
@@ -661,11 +654,8 @@ export class SpeakerGroups {
         continue;
       }
       const percent = scaleGroupLevel(level, balance.volume, volume);
-      const value = nativeVolume(v, percent);
-      const reached = volumeLevel(v, value)!;
-      // the volume limit set in Roon can be lower
-      const limited = Math.abs(reached - percent) > stepPercent(v);
-      this.groupLevels.set(output.output_id, { percent: limited ? reached : percent, value });
+      const { value } = calculateVolumeNormalized(v, percent / 100);
+      this.groupLevels.set(output.output_id, { percent, value });
       this.volumeQueue(output).absolute(value);
     }
     this.driver.groupAttributesChanged();

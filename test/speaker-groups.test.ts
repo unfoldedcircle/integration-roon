@@ -401,6 +401,37 @@ test.serial("group volume: the balance is kept for all members, also after 0", a
   t.deepEqual(volumes(core, BATH, LIVING), [10, 20]);
 });
 
+test.serial("group volume: the volume limit of a player set in Roon is its 100 %", async (t) => {
+  const { core, remote, expectGroups, command } = await start(t, {
+    change: (outputs) => {
+      // the comfort limit can be exceeded
+      Object.assign(outputs[LIVING]!.volume!, { hard_limit_max: 50, soft_limit: 30 });
+    }
+  });
+  core.groupOutputs([LIVING, KITCHEN].map(out));
+  await expectGroups([[LIVING, KITCHEN]], [LIVING, KITCHEN]);
+  const expectVolumes = async (group: number, living: number, kitchen: number) => {
+    await delay(350); // until the reported volume is used again
+    t.deepEqual(volumes(core, LIVING, KITCHEN), [living, kitchen]);
+    const states = await remote.entityStates();
+    t.deepEqual(
+      [LIVING, KITCHEN].map((id) => states[id]!.group_volume),
+      [group, group]
+    );
+    // the group and the player use the same range
+    t.is(states[LIVING]!.volume, group);
+  };
+  await expectVolumes(80, 40, 20);
+  t.is(await command(KITCHEN, "group_volume", { volume: 40 }), 200);
+  await expectVolumes(40, 20, 10);
+  t.is(await command(LIVING, "group_volume", { volume: 100 }), 200);
+  await expectVolumes(100, 50, 100);
+  t.is(await command(LIVING, "group_volume_up"), 200);
+  await expectVolumes(100, 50, 100);
+  t.is(await command(LIVING, "group_volume", { volume: 80 }), 200);
+  await expectVolumes(80, 40, 20);
+});
+
 test.serial("group volume: players with +/- only, without volume control and in standby", async (t) => {
   const { core, remote, expectGroups, command } = await start(t, {
     change: (outputs) => {
