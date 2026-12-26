@@ -737,6 +737,25 @@ test.serial("media browsing: items of all loaded pages can be played and browsed
   );
 });
 
+test.serial("media browsing: another live radio station can be played from the same list", async (t) => {
+  const { core, remote } = await start(t);
+  const browse = async (mediaId?: string) =>
+    (await remote.request("browse_media", { entity_id: LIVING, media_id: mediaId, paging: { page: 1, limit: 20 } }))
+      .msg_data.media.items as Record<string, string>[];
+  const radio = (await browse()).find((i) => i.title === "My Live Radio")!;
+  const stations = await browse(radio.media_id);
+
+  for (const station of [...stations, ...stations]) {
+    const params = { media_id: station.media_id, media_type: station.media_type };
+    t.is(await remote.command(LIVING, "play_media", params), 200);
+  }
+  const titles = ["Radio Paradise", "BBC Radio 4"];
+  t.deepEqual(
+    core.played.map((p) => p.path.at(-1)),
+    [...titles, ...titles]
+  );
+});
+
 test.serial("the play queue can be browsed and playback continued from a queue item", async (t) => {
   const { core, remote } = await start(t);
   core.queues.set(LIVING, [
