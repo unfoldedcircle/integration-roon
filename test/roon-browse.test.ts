@@ -208,6 +208,8 @@ function createService(fake: FakeRoonBrowse, timeoutMs?: number, state?: BrowseS
 function createPlayer(browseService: BrowseService, entityId = "zone-1"): RoonMediaPlayer {
   const driver: RoonDriver = {
     roonPaired: true,
+    speakerGroups: { waitForChange: () => undefined } as never,
+    outputIdOfPlayer: () => undefined,
     roonTransport: null,
     browseService,
     getDefaultZoneOutput: () => undefined,

@@ -330,6 +330,15 @@ export function newEntityFromZone(zone: Zone, driver: RoonDriver, liveZone?: Zon
   features.push(...volumeFeatures(zone.outputs?.[0]?.volume));
 
   const outputId = zone.outputs?.[0]?.output_id;
+  if (outputId) {
+    // independent of the volume control of the output: the commands act on the group
+    features.push(
+      uc.MediaPlayerFeatures.Grouping,
+      uc.MediaPlayerFeatures.GroupVolume,
+      uc.MediaPlayerFeatures.GroupMute,
+      uc.MediaPlayerFeatures.TransferPlayback
+    );
+  }
   const attributes: uc.EntityAttributes = liveZone
     ? mediaPlayerAttributesFromZone(liveZone, (imageKey) => driver.browseService?.buildImageUrl(imageKey), outputId)
     : { [uc.MediaPlayerAttributes.State]: uc.MediaPlayerStates.Unavailable };
@@ -526,11 +535,13 @@ export function mapRoonErrorToStatusCode(e: unknown): StatusCodes {
 
   switch (message) {
     case "ZoneNotFound":
+    case "OutputNotFound":
     case "ServiceUnavailable":
     case "Timeout":
     case "NetworkError":
       return StatusCodes.ServiceUnavailable;
     case "InvalidItemKey":
+    case "NotSupported": // e.g. outputs which can't be grouped
       return StatusCodes.BadRequest;
     default:
       return StatusCodes.ServerError;

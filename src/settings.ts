@@ -93,6 +93,12 @@ export default class Settings {
   /**
    * Volume up / down and mute change all outputs of a grouped zone, instead of only the output of the entity.
    * Default: false, each entity controls the volume of its own output.
+   *
+   * Planned for removal: replaced by the group volume and mute commands of the speaker groups, see `SpeakerGroups`. It is
+   * kept until the Remote UI supports them, otherwise there is no way to change all volumes of a group at once. To remove it:
+   * - the setting `group_volume` here (ignore it in existing files), and `FIELD_GROUP_VOLUME` in the setup screens,
+   * - `RoonDriver.groupVolume`, `getGroupedOutputs` and `groupedVolumeOutputs` of the media player,
+   * - `setup.zones.group_volume` in the translations, and the setting in the README.
    */
   get groupVolume(): boolean {
     return this._groupVolume;

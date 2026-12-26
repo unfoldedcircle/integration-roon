@@ -19,7 +19,6 @@ import {
   calculateVolumeAfterSteps,
   calculateVolumeNormalized,
   calculateVolumeUp,
-  clampVolume,
   volumeRange
 } from "./volume.js";
 import { VolumeCoalescer, type VolumeRequest } from "./volume-coalescer.js";
@@ -39,6 +38,13 @@ export interface OutputVolumesDriver {
    * @param settled false right after a volume command, true if the volume reported by Roon was taken over.
    */
   outputVolumeChanged(outputId: string, settled: boolean): void;
+}
+
+/** A new volume of an output. */
+export interface VolumeChange {
+  output: Output;
+  /** Volume in percent of the usable range. */
+  percentage: number;
 }
 
 /** The volume changes of an output. */
@@ -80,21 +86,32 @@ export class OutputVolumes {
     this.setExpected(state, base === undefined ? undefined : calculateVolumeAfterSteps(v, base, steps));
   }
 
-  /**
-   * Set the volume in percent of the usable range. Returns as soon as the change is queued.
-   *
-   * @param output The current output.
-   * @throws {Error} If the output has no volume level.
-   */
+  /** Set the volume in percent of the usable range, see {@link setPercentages}. */
   setPercentage(output: Output, percentage: number) {
-    const v = output.volume;
-    if (!v) {
-      throw new Error("Output has no volume control");
+    this.setPercentages([{ output, percentage }]);
+  }
+
+  /**
+   * Set the volume of several outputs, e.g. of a group. Returns as soon as the changes are queued.
+   *
+   * The driver is notified after all volumes are known: a group volume in between would be wrong.
+   *
+   * @throws {Error} If one of the outputs has no volume level. No volume is changed in this case.
+   */
+  setPercentages(changes: VolumeChange[]) {
+    const values = changes.map(({ output, percentage }) => {
+      if (!output.volume) {
+        throw new Error("Output has no volume control");
+      }
+      return { output, value: calculateVolumeNormalized(output.volume, percentage / 100).value };
+    });
+    for (const { output, value } of values) {
+      const state = this.state(output);
+      state.queue.absolute(value);
+      this.cancelSettle(state);
+      state.expected = value;
     }
-    const { value } = calculateVolumeNormalized(v, percentage / 100);
-    const state = this.state(output);
-    state.queue.absolute(value);
-    this.setExpected(state, clampVolume(v, value));
+    values.forEach(({ output }) => this.driver.outputVolumeChanged(output.output_id, false));
   }
 
   /**

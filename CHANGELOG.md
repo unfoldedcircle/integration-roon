@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 _Changes in the next release_
 
+### Added
+
+- Speaker groups: media-player entities can be grouped and ungrouped, with the volume and mute state of the group. Requires a Remote firmware with support for speaker groups.
+- Playback transfer: a media-player entity can take over the playback of another one.
+
 ### Changed
 
 - Volume: 0 to 100 % is the range between the volume limits set in Roon. Without limits, nothing changes ([#170](https://github.com/unfoldedcircle/integration-roon/issues/170)).

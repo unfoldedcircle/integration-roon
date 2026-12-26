@@ -10,6 +10,8 @@ import { OutputVolumes } from "../src/output-volume.js";
 function createTestPlayer(browseServicePartial: Partial<BrowseService>): RoonMediaPlayer {
   const driver: RoonDriver = {
     roonPaired: true,
+    speakerGroups: { waitForChange: () => undefined } as never,
+    outputIdOfPlayer: () => undefined,
     roonTransport: null,
     browseService: {
       buildImageUrl: (imageKey: string) => `http://localhost/image/${imageKey}`,

@@ -100,6 +100,34 @@ test("outputs don't wait for each other", async (t) => {
   t.is(volumes.value(b), 59);
 });
 
+test("several outputs: all volumes are known before the driver is notified", (t) => {
+  const { volumes, driver, sent } = create(t);
+  const [a, b] = [createOutput("a"), createOutput("b", { value: 60, max: 50 })];
+  const seen: [string, number | undefined, number | undefined][] = [];
+  driver.outputVolumeChanged = (id) => {
+    seen.push([id, volumes.value(a), volumes.value(b)]);
+  };
+  volumes.setPercentages([
+    { output: a, percentage: 10 },
+    { output: b, percentage: 50 }
+  ]);
+  t.deepEqual(seen, [
+    ["a", 10, 25],
+    ["b", 10, 25]
+  ]);
+
+  // nothing is changed if one of them has no volume level
+  const incremental = createOutput("c", { type: "incremental" });
+  t.throws(() =>
+    volumes.setPercentages([
+      { output: a, percentage: 30 },
+      { output: incremental, percentage: 30 }
+    ])
+  );
+  t.is(volumes.value(a), 10);
+  t.is(sent().length, 2);
+});
+
 test("the configured number of steps is used, and the volume limits are respected", (t) => {
   const { volumes, sent } = create(t, 3);
   const output = createOutput("a", { value: 38, hard_limit_max: 40, soft_limit: 30 });

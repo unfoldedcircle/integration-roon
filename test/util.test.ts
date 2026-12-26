@@ -29,6 +29,8 @@ function createZone(nowPlaying?: Partial<NowPlaying>): Zone {
 function createDriver(): RoonDriver {
   return {
     roonPaired: true,
+    speakerGroups: { waitForChange: () => undefined } as never,
+    outputIdOfPlayer: () => undefined,
     roonTransport: null,
     browseService: {
       buildImageUrl: imageUrl

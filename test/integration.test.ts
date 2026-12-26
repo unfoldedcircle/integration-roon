@@ -169,7 +169,7 @@ test.serial("zone changes are sent as entity changes with the changed attributes
   core.changeZone(KITCHEN, (zone) => (zone.outputs[0]!.volume!.is_muted = true));
   await remote.waitForAttributes(KITCHEN, (a) => a.muted === true, { since });
   t.deepEqual(remote.entityChanges(LIVING, since), []);
-  t.deepEqual(remote.entityChanges(KITCHEN, since), [{ muted: true }]);
+  t.deepEqual(remote.entityChanges(KITCHEN, since), [{ muted: true, group_muted: true }]);
 });
 
 test.serial("a live radio station is reported as radio without a media position", async (t) => {
@@ -215,7 +215,7 @@ test.serial("the media position is sent with a timestamp when it can't be derive
   // other changes don't send the position either
   core.changeZone(LIVING, (zone) => (zone.outputs[0]!.volume!.value = 41));
   await remote.waitForAttributes(LIVING, (a) => a.volume === 41, { since });
-  t.deepEqual(remote.entityChanges(LIVING, since), [{ volume: 41 }]);
+  t.deepEqual(remote.entityChanges(LIVING, since), [{ volume: 41, group_volume: 41 }]);
 
   // a seek
   since = remote.events.length;
@@ -675,11 +675,17 @@ test.serial("grouped zones: both entities stay available and keep their own volu
 
   since = remote.events.length;
   core.ungroupOutputs([KITCHEN_OUT]);
-  await remote.waitForState(KITCHEN, "STANDBY", { since });
+  await remote.waitForAttributes(
+    KITCHEN,
+    (attr) => Array.isArray(attr.group_members) && attr.group_members.length === 0,
+    { since }
+  );
   await delay(50);
   t.false(remote.entityChanges(LIVING, since).some((a) => a.state === "UNAVAILABLE"));
   states = await remote.entityStates();
-  t.is(states[LIVING]!.state, "PLAYING");
+  // both keep the queue and the paused state of the group
+  t.is(states[LIVING]!.state, "PAUSED");
+  t.is(states[KITCHEN]!.state, "PAUSED");
   t.is(states[KITCHEN]!.volume, 31);
 });
 
@@ -718,7 +724,11 @@ test.serial("grouped zones with the group volume setting: volume steps and mute 
   // ungrouped: only the own output again
   since = remote.events.length;
   core.ungroupOutputs([KITCHEN_OUT]);
-  await remote.waitForState(KITCHEN, "STANDBY", { since });
+  await remote.waitForAttributes(
+    KITCHEN,
+    (attr) => Array.isArray(attr.group_members) && attr.group_members.length === 0,
+    { since }
+  );
   t.is(await remote.command(KITCHEN, "volume_down"), 200);
   await waitFor(() => core.output(KITCHEN_OUT)?.volume?.value === 20);
   await delay(50);

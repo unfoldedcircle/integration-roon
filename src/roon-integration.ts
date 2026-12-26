@@ -39,6 +39,7 @@ import {
 import { type RoonDriver as RoonDriverInterface, RoonMediaPlayer } from "./media-player.js";
 import { OutputVolumes, type OutputVolumesDriver } from "./output-volume.js";
 
+import { type Player, SpeakerGroups } from "./speaker-groups.js";
 import { entityIdsForZone, entityOutputId, findZoneOutput } from "./zone-mapping.js";
 
 import os from "os";
@@ -96,6 +97,11 @@ const PREVIOUS_CORE_WAIT_MS = 5_000;
 /** Maximum time to wait for the Roon get_zones response during setup. */
 const GET_ZONES_TIMEOUT_MS = 10_000;
 
+/**
+ * Delay before the changed transfer sources are sent: Roon reports the zones as stopped for 1 to 2 seconds during a
+ * group change or a transfer.
+ */
+const TRANSFER_SOURCES_DELAY_MS = 2_000;
 /** Time to wait after a volume control appeared or disappeared, before it is taken over: Roon changes it in steps. */
 const VOLUME_CONTROL_CHECK_DELAY_MS = 2_000;
 
@@ -107,6 +113,8 @@ export interface RoonDriverOptions {
   reconnectDelayMs?: number;
   /** Maximum time to establish the connection to a manually entered Core address, in milliseconds. */
   connectTimeoutMs?: number;
+  /** Delay before the changed transfer sources are sent, in milliseconds. */
+  transferSourcesDelayMs?: number;
   /** Time to wait before a changed volume control of an output is taken over, in milliseconds. */
   volumeControlCheckDelayMs?: number;
 }
@@ -158,6 +166,10 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
   /** Number of times the user was asked to try again in the running setup. */
   private pairingRetries = 0;
   private readonly pairingTimeoutMs: number;
+  /** Speaker groups and playback transfer. */
+  public readonly speakerGroups: SpeakerGroups;
+  private readonly transferSourcesDelayMs: number;
+  private transferSourcesTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly volumeControlCheckDelayMs: number;
   private volumeControlTimer: NodeJS.Timeout | undefined;
   private static imageConfig: RoonImageOptions = {
@@ -169,6 +181,8 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
 
   constructor(options: RoonDriverOptions = {}) {
     this.pairingTimeoutMs = options.pairingTimeoutMs ?? PAIRING_TIMEOUT_MS;
+    this.transferSourcesDelayMs = options.transferSourcesDelayMs ?? TRANSFER_SOURCES_DELAY_MS;
+    this.speakerGroups = new SpeakerGroups(this);
     this.volumeControlCheckDelayMs = options.volumeControlCheckDelayMs ?? VOLUME_CONTROL_CHECK_DELAY_MS;
     this.driver = new uc.IntegrationAPI();
     this.settings = new Settings(this.driver.getConfigDirPath());
@@ -542,6 +556,7 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
 
     // outputs which appeared while the user was selecting
     this.syncDiscoveredOutputs();
+    this.updateGroupAttributes();
   }
 
   /**
@@ -736,6 +751,9 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
           log.debug("Zone data: %j", zone);
           // Not diffed: the Remote needs the full current attribute set after subscribing.
           const zoneAttr = this.zoneAttributes(zone, entityId);
+          zoneAttr[uc.MediaPlayerAttributes.TransferSources] = this.speakerGroups.transferSources(
+            this.outputIdOfPlayer(entityId)
+          );
           zoneAttr[uc.MediaPlayerAttributes.MediaPositionUpdatedAt] = new Date().toISOString();
           (entity as RoonMediaPlayer).positionTracker?.record(positionSample(zoneAttr));
           const attr = { ...entity.attributes, ...zoneAttr };
@@ -818,12 +836,17 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
           },
           "Zone removed"
         );
+        // the group attributes of an entity depend on all zones
+        for (const zone of [...(data.zones_added ?? []), ...(data.zones_changed ?? [])]) {
+          if (zone) {
+            this.liveZones.set(zone.zone_id, zone);
+          }
+        }
 
         forEachSafe(
           data.zones_added,
           (zone: Zone) => {
             log.info(`Zone added: ${zone.display_name}`);
-            this.liveZones.set(zone.zone_id, zone);
             this.updateMediaPlayerFromZone(zone);
           },
           "Zone added"
@@ -834,7 +857,6 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
             data.zones_changed,
             (zone: Zone) => {
               log.debug(`Zone changed: ${zone.display_name}`);
-              this.liveZones.set(zone.zone_id, zone);
               this.updateMediaPlayerFromZone(zone);
             },
             "Zone changed"
@@ -873,6 +895,11 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
           this.updateEntityAvailability();
           this.syncDiscoveredOutputs();
         }
+        if (data.zones_removed || data.zones_added || data.zones_changed) {
+          const zones = [...(data.zones_added ?? []), ...(data.zones_changed ?? [])];
+          // wait for the final state of a group change
+          this.updateGroupAttributes(zones.some((zone) => zone?.state === "stopped" && !zone.now_playing));
+        }
         this.scheduleVolumeControlCheck(data.zones_added, true);
         this.scheduleVolumeControlCheck(data.zones_changed, false);
         break;
@@ -880,10 +907,14 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
       case "Subscribed": {
         const data = msg as SubscribeZoneSubscribed;
         this.liveZones.clear();
+        for (const zone of data.zones ?? []) {
+          if (zone) {
+            this.liveZones.set(zone.zone_id, zone);
+          }
+        }
         forEachSafe(
           data.zones,
           (zone) => {
-            this.liveZones.set(zone.zone_id, zone);
             if (this.updateMediaPlayerFromZone(zone)) {
               log.info(`Subscribed: ${zone.display_name}`);
             }
@@ -894,6 +925,8 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
         // Configured entities whose output isn't part of any Roon zone are not available (e.g. endpoint offline)
         this.updateEntityAvailability();
         this.syncDiscoveredOutputs();
+        this.updateGroupAttributes();
+        this.updateTransferSources();
         this.scheduleVolumeControlCheck(data.zones, false);
         break;
       }
@@ -1153,11 +1186,11 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
     if (volume !== undefined) {
       attributes[uc.MediaPlayerAttributes.Volume] = volume;
     }
-    return attributes;
+    return { ...attributes, ...this.speakerGroups.attributes(outputId) };
   }
 
   /**
-   * Show the volume of an output on its entity, see {@link OutputVolumes}.
+   * Show the volume of an output on its entity and in the group volume, see {@link OutputVolumes}.
    *
    * After a command it is always sent: the Remote might show another value, e.g. a slider position between two steps.
    */
@@ -1176,6 +1209,87 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
         this.updateEntityAttributes(entityId, { [uc.MediaPlayerAttributes.Volume]: volume });
       }
     }
+    // the volume of a player is part of the group volume
+    this.updateConfiguredEntities((id) => this.speakerGroups.attributes(id));
+  }
+
+  /**
+   * Update the group attributes of all entities: they also depend on the other zones, e.g. if a player which can be
+   * added to a group appears, or if a player starts to play. Only sends attributes that changed.
+   *
+   * @param interrupted The playback of a zone is interrupted, maybe only for a moment by a group change.
+   */
+  private updateGroupAttributes(interrupted = false) {
+    this.updateConfiguredEntities((outputId) => this.speakerGroups.attributes(outputId));
+    if (interrupted) {
+      clearTimeout(this.transferSourcesTimer);
+      this.transferSourcesTimer = undefined;
+    }
+    this.transferSourcesTimer ??= setTimeout(() => this.updateTransferSources(), this.transferSourcesDelayMs);
+  }
+
+  private updateTransferSources() {
+    clearTimeout(this.transferSourcesTimer);
+    this.transferSourcesTimer = undefined;
+    this.updateConfiguredEntities((outputId) => ({
+      [uc.MediaPlayerAttributes.TransferSources]: this.speakerGroups.transferSources(outputId)
+    }));
+  }
+
+  /** Send the changed attributes of all configured entities whose output is part of a current zone. */
+  private updateConfiguredEntities(attributes: (outputId: string) => uc.EntityAttributes) {
+    const entities = this.driver.getConfiguredEntities();
+    for (const { entity_id: entityId } of entities.getEntities()) {
+      const outputId = this.outputIdOfPlayer(entityId as string);
+      if (!outputId || !this.currentZone(entityId as string)) {
+        continue;
+      }
+      const attr = changedAttributes(entities.getEntity(entityId as string)?.attributes, attributes(outputId));
+      if (Object.keys(attr).length > 0) {
+        entities.updateEntityAttributes(entityId as string, attr);
+      }
+    }
+  }
+
+  // --- SpeakerGroupsDriver ---
+
+  public getLiveZones(): Iterable<Zone> {
+    return this.liveZones.values();
+  }
+
+  public playerOfOutput(output: Output): Player {
+    const outputId = output.output_id;
+    const configured = this.configuredZones().find((zone) => entityOutputId(zone) === outputId);
+    if (configured) {
+      return {
+        entityId: configured.zone_id,
+        name: configured.display_name || output.display_name,
+        offered: true
+      };
+    }
+    // An output the user deselected in the setup can still be a member of a group
+    const ignoredId = this.settings.ignoredOutputs.get(outputId);
+    return { entityId: ignoredId ?? outputId, name: output.display_name, offered: ignoredId === undefined };
+  }
+
+  public outputIdOfPlayer(entityId: string): string | undefined {
+    const configured = this.config.getZone(entityId);
+    if (configured) {
+      return entityOutputId(configured);
+    }
+    if (this.discoveredOutputs.has(entityId)) {
+      return entityId;
+    }
+    for (const [outputId, ignoredId] of this.settings.ignoredOutputs) {
+      if (ignoredId === entityId) {
+        return outputId;
+      }
+    }
+    return undefined;
+  }
+
+  public groupAttributesChanged() {
+    this.updateGroupAttributes();
   }
 
   private async handleRoonCorePaired(core: Core) {
