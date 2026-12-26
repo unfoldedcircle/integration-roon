@@ -21,7 +21,7 @@ import {
   tag
 } from "./helpers/fake-roon-core.js";
 import { RemoteClient } from "./helpers/remote-client.js";
-import { VOLUME_RECONCILE_DELAY_MS } from "../src/media-player.js";
+import { VOLUME_RECONCILE_DELAY_MS } from "../src/output-volume.js";
 
 const LIVING = "1601living";
 const LIVING_OUT = "1701living";
@@ -362,6 +362,36 @@ test.serial("repeated volume steps are acknowledged at once and sent to Roon as 
     8
   );
   t.true(requests.every((r) => r.how === "relative_step" && r.output_id === LIVING_OUT));
+});
+
+test.serial("group volume setting: changes of two entities are sent to Roon one after the other", async (t) => {
+  const { core, remote } = await start(t, { settings: { group_volume: true } });
+  core.groupOutputs([LIVING_OUT, KITCHEN_OUT]);
+  await delay(100);
+  // a real Core applies volume changes on a 500 ms tick
+  core.volumeDelayMs = 100;
+
+  const since = remote.events.length;
+  for (let i = 0; i < 4; i++) {
+    t.is(await remote.command(LIVING, "volume_up"), 200);
+    t.is(await remote.command(KITCHEN, "volume_up"), 200);
+  }
+  await waitFor(() => core.output(LIVING_OUT)?.volume?.value === 48 && core.output(KITCHEN_OUT)?.volume?.value === 28);
+  await delay(VOLUME_RECONCILE_DELAY_MS + 100);
+
+  // both entities follow every change right away, and never jump back
+  const volumes = (id: string) =>
+    remote.entityChanges(id, since).flatMap((a) => (a.volume === undefined ? [] : [a.volume]));
+  t.deepEqual(volumes(LIVING), [41, 42, 43, 44, 45, 46, 47, 48]);
+  t.deepEqual(volumes(KITCHEN), [21, 22, 23, 24, 25, 26, 27, 28]);
+  // the first change is sent at once, all others together with the next request
+  const steps = (id: string) =>
+    core
+      .requestsOf("change_volume")
+      .filter((r) => r.body.output_id === id)
+      .map((r) => r.body.value);
+  t.deepEqual(steps(LIVING_OUT), [1, 7]);
+  t.deepEqual(steps(KITCHEN_OUT), [1, 7]);
 });
 
 test.serial(

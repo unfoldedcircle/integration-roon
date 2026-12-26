@@ -5,6 +5,7 @@ import type { BrowseAndLoadResult, BrowseService } from "../src/roon-browse.js";
 import type { Item } from "node-roon-api-browse";
 import log from "../src/loggers.js";
 import { createMediaPath, splitMediaPath } from "../src/util.js";
+import { OutputVolumes } from "../src/output-volume.js";
 
 function createTestPlayer(browseServicePartial: Partial<BrowseService>): RoonMediaPlayer {
   const driver: RoonDriver = {
@@ -18,7 +19,7 @@ function createTestPlayer(browseServicePartial: Partial<BrowseService>): RoonMed
     getGroupedOutputs: () => [],
     getZoneOrOutputId: (entityId: string) => entityId,
     setEntityState: () => {},
-    updateEntityAttributes: () => {}
+    outputVolumes: new OutputVolumes({ roonTransport: null, outputVolumeChanged: () => {} })
   };
 
   return new RoonMediaPlayer("zone-1", "Living Room", {}, driver);

@@ -37,6 +37,7 @@ import {
   volumeFeatures
 } from "./util.js";
 import { type RoonDriver as RoonDriverInterface, RoonMediaPlayer } from "./media-player.js";
+import { OutputVolumes, type OutputVolumesDriver } from "./output-volume.js";
 
 import { entityIdsForZone, entityOutputId, findZoneOutput } from "./zone-mapping.js";
 
@@ -113,7 +114,7 @@ export interface RoonDriverOptions {
 /** The screen of the running setup the next user response belongs to. */
 type SetupStep = "none" | "configuration" | "enable" | "retry" | "address" | "zones" | "delete";
 
-export default class RoonDriver implements RoonDriverInterface {
+export default class RoonDriver implements RoonDriverInterface, OutputVolumesDriver {
   private driver: uc.IntegrationAPI;
   private readonly roon: RoonApi;
   private readonly roonApiStatus: RoonApiStatus;
@@ -123,6 +124,8 @@ export default class RoonDriver implements RoonDriverInterface {
   /** The browse state of the last paired Roon Core: it is still valid after a reconnect. */
   private browseState: { coreId: string; state: BrowseState } | undefined;
   public roonPaired = false;
+  /** Volume changes of all outputs. */
+  public readonly outputVolumes = new OutputVolumes(this);
   private config: Config;
   private settings: Settings;
   /** Connection to the Roon Core: discovery or the manually entered address. */
@@ -1117,10 +1120,6 @@ export default class RoonDriver implements RoonDriverInterface {
 
     // only send attributes that changed: one event per zone change, none if nothing changed
     const zoneAttr = this.zoneAttributes(zone, entityId);
-    if (entity.volumeChangePending) {
-      // Roon reports the volume applied so far: keep the optimistic value until all volume changes are sent
-      delete zoneAttr[uc.MediaPlayerAttributes.Volume];
-    }
     // The media position is not diffed: it changes all the time during playback. It is sent with its timestamp when
     // the Remote can't derive it, see MediaPositionTracker.
     const now = Date.now();
@@ -1142,11 +1141,41 @@ export default class RoonDriver implements RoonDriverInterface {
    * @param entityId The entity: volume, mute and power state are taken from the output the entity is bound to.
    */
   private zoneAttributes(zone: Zone, entityId: string): uc.EntityAttributes {
-    return mediaPlayerAttributesFromZone(
+    const outputId = entityOutputId(this.config.getZone(entityId));
+    const attributes = mediaPlayerAttributesFromZone(
       zone,
       (imageKey) => this.browseService?.buildImageUrl(imageKey),
-      entityOutputId(this.config.getZone(entityId))
+      outputId
     );
+    // Roon reports the volume applied so far: keep the expected volume until all volume changes are sent
+    const output = findZoneOutput(zone, outputId);
+    const volume = output && this.outputVolumes.percentage(output);
+    if (volume !== undefined) {
+      attributes[uc.MediaPlayerAttributes.Volume] = volume;
+    }
+    return attributes;
+  }
+
+  /**
+   * Show the volume of an output on its entity, see {@link OutputVolumes}.
+   *
+   * After a command it is always sent: the Remote might show another value, e.g. a slider position between two steps.
+   */
+  public outputVolumeChanged(outputId: string, settled: boolean) {
+    for (const { zone_id: entityId } of this.configuredZones()) {
+      const output = this.getDefaultZoneOutput(entityId);
+      if (output?.output_id !== outputId) {
+        continue;
+      }
+      const volume = this.outputVolumes.percentage(output);
+      const entity = this.driver.getConfiguredEntities().getEntity(entityId);
+      if (!entity || volume === undefined) {
+        continue;
+      }
+      if (!settled || entity.attributes?.[uc.MediaPlayerAttributes.Volume] !== volume) {
+        this.updateEntityAttributes(entityId, { [uc.MediaPlayerAttributes.Volume]: volume });
+      }
+    }
   }
 
   private async handleRoonCorePaired(core: Core) {
@@ -1191,6 +1220,7 @@ export default class RoonDriver implements RoonDriverInterface {
     this.roonTransport = null;
     this.browseService = null;
     this.cancelVolumeControlCheck();
+    this.outputVolumes.clear();
     // the outputs offered as new entities stay until the zones are known again
     this.liveZones.clear();
     // #56 set all entities to unavailable if we are no longer paired with the Roon core
@@ -1309,7 +1339,7 @@ export default class RoonDriver implements RoonDriverInterface {
     });
   }
 
-  public updateEntityAttributes(entityId: string, attributes: uc.EntityAttributes) {
+  private updateEntityAttributes(entityId: string, attributes: uc.EntityAttributes) {
     // ignore zone if it's not in our zone configuration
     if (!this.config.hasZone(entityId)) {
       return;
