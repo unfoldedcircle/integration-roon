@@ -583,6 +583,26 @@ test.serial("the setup updates the volume features of an existing entity", async
   t.deepEqual(volumeFeaturesOf(entity.features as string[]), ["volume", "volume_up_down"]);
 });
 
+test.serial("toggle switches off an amplifier which is on, but not playing", async (t) => {
+  const zones = defaultZones();
+  zones[0]!.state = "stopped";
+  zones[0]!.outputs[0]!.source_controls = [
+    { control_key: "amp", display_name: "Amplifier", supports_standby: true, status: "selected" }
+  ];
+  const { core, remote } = await start(t, { zones });
+  t.is((await remote.entityStates())[LIVING]!.state, "STANDBY");
+
+  t.is(await remote.command(LIVING, "toggle"), 200);
+  t.is(core.requestsOf("standby").length, 1);
+  t.is(core.requestsOf("convenience_switch").length, 0);
+  // the reported status is used for the next one
+  core.changeZone(LIVING, (zone) => (zone.outputs[0]!.source_controls![0]!.status = "standby"));
+  await delay(100);
+  t.is(await remote.command(LIVING, "toggle"), 200);
+  t.is(core.requestsOf("standby").length, 1);
+  t.is(core.requestsOf("convenience_switch").length, 1);
+});
+
 test.serial("on and off use the standby control of the output, or play and stop without one", async (t) => {
   const zones = defaultZones();
   zones[0]!.outputs[0]!.source_controls = [

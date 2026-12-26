@@ -317,12 +317,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
           return await this.powerOff();
 
         case uc.MediaPlayerCommands.Toggle: {
-          const state = this.attributes?.[uc.MediaPlayerAttributes.State];
-          const command =
-            state === uc.MediaPlayerStates.Off || state === uc.MediaPlayerStates.Standby
-              ? uc.MediaPlayerCommands.On
-              : uc.MediaPlayerCommands.Off;
-          return await this.command(command);
+          return await this.command(this.isSwitchedOff() ? uc.MediaPlayerCommands.On : uc.MediaPlayerCommands.Off);
         }
         case uc.MediaPlayerCommands.Stop:
           return await this.roonControl("stop");
@@ -1074,6 +1069,21 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
 
   private async roonControl(control: ControlAction): Promise<uc.StatusCodes> {
     return await this.transportCall(control, (transport, cb) => transport.control(this.zoneOrOutputId, control, cb));
+  }
+
+  /**
+   * True if a toggle command has to switch on.
+   *
+   * The device can be on while the zone is stopped: the entity state is also `STANDBY` in this case. The status of the
+   * source control is used if the output can be switched on and off, as in the `on` and `off` commands.
+   */
+  private isSwitchedOff(): boolean {
+    const source = findStandbyControl(this.roonDriver.getDefaultZoneOutput(this.id));
+    if (source) {
+      return source.status !== "selected";
+    }
+    const state = this.attributes?.[uc.MediaPlayerAttributes.State];
+    return state === uc.MediaPlayerStates.Off || state === uc.MediaPlayerStates.Standby;
   }
 
   /**
