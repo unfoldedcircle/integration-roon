@@ -853,7 +853,11 @@ export class FakeRoonCore {
       this.complete(socket, req, "Success");
     });
     on(`${TRANSPORT}/group_outputs`, (socket, req) => {
-      this.complete(socket, req, this.groupOutputs(req.body.output_ids as string[]));
+      const outputIds = req.body.output_ids as string[];
+      const compatible = this.output(outputIds[0])?.can_group_with_output_ids ?? [];
+      const known = outputIds.every((id) => this.output(id));
+      const supported = !known || outputIds.every((id) => id === outputIds[0] || compatible.includes(id));
+      this.complete(socket, req, supported ? this.groupOutputs(outputIds) : "NotSupported");
     });
     on(`${TRANSPORT}/ungroup_outputs`, (socket, req) => {
       this.complete(socket, req, this.ungroupOutputs(req.body.output_ids as string[]));

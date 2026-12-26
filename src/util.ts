@@ -524,11 +524,13 @@ export function mapRoonErrorToStatusCode(e: unknown): StatusCodes {
 
   switch (message) {
     case "ZoneNotFound":
+    case "OutputNotFound":
     case "ServiceUnavailable":
     case "Timeout":
     case "NetworkError":
       return StatusCodes.ServiceUnavailable;
     case "InvalidItemKey":
+    case "NotSupported": // e.g. outputs which can't be grouped
       return StatusCodes.BadRequest;
     default:
       return StatusCodes.ServerError;

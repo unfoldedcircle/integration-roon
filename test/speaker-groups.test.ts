@@ -332,8 +332,14 @@ test.serial("invalid group commands", async (t) => {
   await expectGroups([[LIVING, KITCHEN]], [LIVING, KITCHEN]);
 
   // an error of the first request is returned
-  core.onRequest("transport", "ungroup_outputs", () => "UnexpectedError");
-  t.not(await command(LIVING, "unjoin"), 200);
+  for (const [error, status] of [
+    ["NotSupported", 400],
+    ["OutputNotFound", 503],
+    ["UnexpectedError", 500]
+  ] as const) {
+    core.onRequest("transport", "ungroup_outputs", () => error);
+    t.is(await command(LIVING, "unjoin"), status);
+  }
 });
 
 test("scaleGroupLevel: proportional towards 0 and 100", (t) => {
