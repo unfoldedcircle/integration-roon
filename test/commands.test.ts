@@ -636,6 +636,40 @@ test("command on/off: uses the standby source control of the output", async (t) 
   ]);
 });
 
+test("command toggle: the status of the standby source control decides, not the entity state", async (t) => {
+  // a stopped zone has the state STANDBY, also if the device is on
+  for (const state of [uc.MediaPlayerStates.Standby, uc.MediaPlayerStates.Playing]) {
+    for (const [status, method] of [
+      ["selected", "standby"],
+      ["standby", "convenience_switch"],
+      ["deselected", "convenience_switch"]
+    ] as const) {
+      const { player, calls } = createPlayer({
+        output: output([{ display_name: "Amp", status, supports_standby: true, control_key: "1" }])
+      });
+      player.attributes = { [uc.MediaPlayerAttributes.State]: state };
+      t.is(await player.command(uc.MediaPlayerCommands.Toggle), uc.StatusCodes.Ok);
+      t.deepEqual(calls, [{ method, args: ["output-1", { control_key: "1" }] }], `${state} ${status}`);
+    }
+  }
+});
+
+test("command toggle: the entity state decides without a usable source control", async (t) => {
+  for (const [state, control] of [
+    [uc.MediaPlayerStates.Standby, "play"],
+    [uc.MediaPlayerStates.Off, "play"],
+    [uc.MediaPlayerStates.Playing, "stop"],
+    [uc.MediaPlayerStates.Paused, "stop"]
+  ] as const) {
+    const { player, calls } = createPlayer({
+      output: output([{ display_name: "Amp", status: "indeterminate", supports_standby: true, control_key: "1" }])
+    });
+    player.attributes = { [uc.MediaPlayerAttributes.State]: state };
+    t.is(await player.command(uc.MediaPlayerCommands.Toggle), uc.StatusCodes.Ok);
+    t.deepEqual(calls, [{ method: "control", args: ["zone-1", control] }], state);
+  }
+});
+
 test("command on/off: falls back to play/stop without a usable source control", async (t) => {
   for (const out of [
     undefined,
