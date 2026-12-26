@@ -10,7 +10,7 @@
 
 import test, { type ExecutionContext } from "ava";
 import net from "net";
-import type { Zone } from "node-roon-api";
+import type { Volume, Zone } from "node-roon-api";
 import { startDriver, type DriverHandle } from "./helpers/driver-harness.js";
 import {
   createZone,
@@ -27,6 +27,9 @@ const LIVING = "1601living";
 const LIVING_OUT = "1701living";
 const KITCHEN = "1601kitchen";
 const KITCHEN_OUT = "1701kitchen";
+
+/** Time after which the driver takes over a changed volume control. */
+const VOLUME_CONTROL_CHECK_MS = 100;
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -85,7 +88,8 @@ async function start(
     driver: {
       pairingTimeoutMs: options.pairingTimeoutMs,
       reconnectDelayMs: options.reconnectDelayMs,
-      connectTimeoutMs: options.connectTimeoutMs
+      connectTimeoutMs: options.connectTimeoutMs,
+      volumeControlCheckDelayMs: VOLUME_CONTROL_CHECK_MS
     }
   });
   const remote = await RemoteClient.connectAndSubscribe(driver.port);
@@ -427,6 +431,123 @@ test.serial("volume control with 0.1 dB steps and limits: the slider sends valid
     core.requestsOf("change_volume").map((r) => r.body.value),
     [-50, -36.8, -30, -10]
   );
+});
+
+/** Change the volume control of an output in the audio settings of Roon: the zone is removed and added again. */
+async function changeVolumeControl(core: FakeRoonCore, zoneId: string, volume: Volume | undefined) {
+  const zone = structuredClone(core.zone(zoneId)!);
+  core.removeZone(zoneId);
+  await delay(20);
+  zone.outputs[0]!.volume = volume;
+  core.addZone(zone);
+}
+
+const volumeFeaturesOf = (features: string[]) => features.filter((f) => f === "volume" || f === "volume_up_down");
+
+test.serial("a volume control which is added after the setup is offered on the Remote", async (t) => {
+  const zones = defaultZones();
+  const volume = zones[1]!.outputs[0]!.volume!;
+  zones[1]!.outputs[0]!.volume = undefined;
+  const { core, driver, remote } = await start(t, { zones });
+  const features = async () =>
+    volumeFeaturesOf((await remote.availableEntities()).find((e) => e.entity_id === KITCHEN)!.features as string[]);
+  t.deepEqual(await features(), []);
+  t.is(await remote.command(KITCHEN, "volume_up"), 503);
+
+  // fixed volume -> device volume
+  const since = remote.events.length;
+  await changeVolumeControl(core, KITCHEN, volume);
+  const event = await remote.waitForEvent((e) => e.msg === "entity_available", { since });
+  t.is(event.msg_data.entity_id, KITCHEN);
+  t.deepEqual(volumeFeaturesOf(event.msg_data.features), ["volume", "volume_up_down"]);
+  // all other features are kept
+  t.true(event.msg_data.features.includes("browse_media"));
+  t.deepEqual(await features(), ["volume", "volume_up_down"]);
+  t.is((await remote.entityStates())[KITCHEN]!.volume, 20);
+  t.is(await remote.command(KITCHEN, "volume_up"), 200);
+
+  // stored for the next start, with the same IDs
+  const record = driver.readConfig()[KITCHEN]!;
+  t.is(record.outputs[0]!.output_id, KITCHEN_OUT);
+  t.is(record.outputs[0]!.volume?.type, "number");
+  await delay(2 * VOLUME_CONTROL_CHECK_MS);
+  t.is(remote.events.slice(since).filter((e) => e.msg === "entity_available").length, 1);
+});
+
+test.serial("a volume control which Roon doesn't report with the added zone is found", async (t) => {
+  const { core, remote } = await start(t);
+  const dsp: Volume = { type: "db", min: -80, max: 0, value: -20, step: 1, is_muted: false };
+
+  // device volume -> DSP volume: the zone is added without volume, no event is sent when the output has it
+  const since = remote.events.length;
+  await changeVolumeControl(core, KITCHEN, undefined);
+  core.output(KITCHEN_OUT)!.volume = dsp;
+
+  await remote.waitForAttributes(KITCHEN, (a) => a.volume === 75, { since });
+  // commands work without another event of Roon
+  t.is(await remote.command(KITCHEN, "volume", { volume: 50 }), 200);
+  await waitFor(() => core.output(KITCHEN_OUT)?.volume?.value === -40);
+  // the entity has a volume before and after the change: the Remote is not bothered with the time in between
+  t.false(remote.events.slice(since).some((e) => e.msg === "entity_available"));
+});
+
+test.serial(
+  "the volume features are removed if the output has no volume control anymore, or only + and -",
+  async (t) => {
+    const { core, driver, remote } = await start(t);
+
+    let since = remote.events.length;
+    await changeVolumeControl(core, KITCHEN, undefined);
+    let event = await remote.waitForEvent((e) => e.msg === "entity_available", { since });
+    t.deepEqual(volumeFeaturesOf(event.msg_data.features), []);
+    t.is(driver.readConfig()[KITCHEN]!.outputs[0]!.volume, undefined);
+
+    since = remote.events.length;
+    await changeVolumeControl(core, KITCHEN, { type: "incremental" });
+    event = await remote.waitForEvent((e) => e.msg === "entity_available", { since });
+    t.deepEqual(volumeFeaturesOf(event.msg_data.features), ["volume_up_down"]);
+
+    // an output which is offline keeps its volume control
+    since = remote.events.length;
+    core.removeZone(LIVING);
+    await delay(2 * VOLUME_CONTROL_CHECK_MS);
+    t.false(remote.events.slice(since).some((e) => e.msg === "entity_available"));
+    t.is(driver.readConfig()[LIVING]!.outputs[0]!.volume?.type, "number");
+  }
+);
+
+test.serial("a volume control which was added while the driver was not running is offered on the Remote", async (t) => {
+  const configured = defaultZones();
+  configured[1]!.outputs[0]!.volume = undefined;
+  const { remote } = await start(t, { configured });
+  const event = await remote.waitForEvent((e) => e.msg === "entity_available");
+  t.is(event.msg_data.entity_id, KITCHEN);
+  t.deepEqual(volumeFeaturesOf(event.msg_data.features), ["volume", "volume_up_down"]);
+});
+
+test.serial("a new output which gets its volume control late is stored with it", async (t) => {
+  const { core, driver, remote } = await start(t);
+  const since = remote.events.length;
+  const bedroom = createZone("bedroom", "Bedroom");
+  const volume = bedroom.outputs[0]!.volume;
+  bedroom.outputs[0]!.volume = undefined;
+  core.addZone(bedroom);
+  core.output("1701bedroom")!.volume = volume;
+
+  await remote.waitForEvent((e) => e.msg === "entity_available" && e.msg_data.features.includes("volume"), { since });
+  await remote.request("subscribe_events", { entity_ids: ["1701bedroom"] });
+  await waitFor(() => driver.readConfig()["1701bedroom"] !== undefined);
+  t.is(driver.readConfig()["1701bedroom"]!.outputs[0]!.volume?.type, "number");
+});
+
+test.serial("the setup updates the volume features of an existing entity", async (t) => {
+  const configured = defaultZones();
+  configured[1]!.outputs[0]!.volume = undefined;
+  const { remote } = await start(t, { configured });
+  // before the driver checks it by itself
+  await runSetup(remote, { reconfigure: true });
+  const entity = (await remote.availableEntities()).find((e) => e.entity_id === KITCHEN)!;
+  t.deepEqual(volumeFeaturesOf(entity.features as string[]), ["volume", "volume_up_down"]);
 });
 
 test.serial("on and off use the standby control of the output, or play and stop without one", async (t) => {

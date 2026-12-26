@@ -56,6 +56,17 @@ export function outputRecord(entityId: string, output: Output): Zone {
 }
 
 /**
+ * Update the volume control of the output in a configuration record. Everything else is kept.
+ *
+ * @param record The configuration record.
+ * @param volume The current volume control, undefined if the output doesn't have one anymore.
+ */
+export function recordWithVolume(record: Zone, volume: Output["volume"]): Zone {
+  const [output, ...others] = record.outputs ?? [];
+  return output ? { ...record, outputs: [{ ...output, volume }, ...others] } : record;
+}
+
+/**
  * The current Roon outputs which have no media-player entity.
  *
  * @param configured The configuration records.

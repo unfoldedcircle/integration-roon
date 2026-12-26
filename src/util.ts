@@ -9,7 +9,7 @@ import fs from "fs";
 import log from "./loggers.js";
 import * as uc from "@unfoldedcircle/integration-api";
 import { StatusCodes } from "@unfoldedcircle/integration-api";
-import type { Zone } from "node-roon-api";
+import type { Volume, Zone } from "node-roon-api";
 import { type RoonDriver, RoonMediaPlayer, SimpleCommands } from "./media-player.js";
 import { calculateVolumeToPercentage } from "./volume.js";
 import { findZoneOutput } from "./zone-mapping.js";
@@ -273,6 +273,24 @@ function getRepeatMode(zone: Zone): uc.RepeatMode {
 }
 
 /**
+ * The volume features of a media-player entity: not all Roon outputs have a volume control (#25), e.g. with the setting
+ * "Fixed volume", and some only have + and - buttons.
+ */
+export function volumeFeatures(volume: Volume | null | undefined): uc.MediaPlayerFeatures[] {
+  if (!volume) {
+    return [];
+  }
+  return volume.type === "incremental"
+    ? [uc.MediaPlayerFeatures.VolumeUpDown]
+    : [uc.MediaPlayerFeatures.Volume, uc.MediaPlayerFeatures.VolumeUpDown];
+}
+
+/** True if both volume controls result in the same features of the media-player entity. */
+export function sameVolumeFeatures(a: Volume | null | undefined, b: Volume | null | undefined): boolean {
+  return volumeFeatures(a).join() === volumeFeatures(b).join();
+}
+
+/**
  * Create the media-player entity of a configuration record.
  *
  * @param zone The configuration record: the entity ID, name and the output the entity is bound to, see
@@ -309,14 +327,7 @@ export function newEntityFromZone(zone: Zone, driver: RoonDriver, liveZone?: Zon
     uc.MediaPlayerFeatures.Stop
   ];
 
-  // #25 not all Roon zones support volume setting
-  const volume = zone.outputs?.[0]?.volume;
-  if (volume) {
-    if (volume.type !== "incremental") {
-      features.push(uc.MediaPlayerFeatures.Volume);
-    }
-    features.push(uc.MediaPlayerFeatures.VolumeUpDown);
-  }
+  features.push(...volumeFeatures(zone.outputs?.[0]?.volume));
 
   const outputId = zone.outputs?.[0]?.output_id;
   const attributes: uc.EntityAttributes = liveZone
