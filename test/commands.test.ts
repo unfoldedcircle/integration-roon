@@ -16,9 +16,9 @@ import {
   parseSeekPosition,
   RoonMediaPlayer,
   SimpleCommands,
-  VOLUME_RECONCILE_DELAY_MS,
   type RoonDriver
 } from "../src/media-player.js";
+import { OutputVolumes, VOLUME_RECONCILE_DELAY_MS } from "../src/output-volume.js";
 import type { BrowseService } from "../src/roon-browse.js";
 import { mapRoonErrorToStatusCode, ROON_CALL_TIMEOUT_MS, roonCall } from "../src/util.js";
 
@@ -58,6 +58,7 @@ function createPlayer(options: {
   output?: Output;
   groupedOutputs?: Output[];
   groupVolume?: boolean;
+  volumeStep?: number;
   browseService?: Partial<BrowseService>;
 }) {
   const { transport, calls } = createFakeTransport(options.result ?? false);
@@ -73,9 +74,24 @@ function createPlayer(options: {
     groupVolume: options.groupVolume,
     getZoneOrOutputId: (entityId: string) => entityId,
     setEntityState: () => {},
-    updateEntityAttributes: (_entityId, attributes) => {
-      attributeUpdates.push(attributes);
-    }
+    outputVolumes: new OutputVolumes({
+      get roonTransport() {
+        return driver.roonTransport;
+      },
+      get volumeStep() {
+        return options.volumeStep;
+      },
+      outputVolumeChanged: (outputId, settled) => {
+        // like the driver: the entity shows the volume of its own output
+        if (outputId !== options.output?.output_id) {
+          return;
+        }
+        const volume = driver.outputVolumes.percentage(options.output);
+        if (volume !== undefined && (!settled || attributeUpdates.at(-1)?.volume !== volume)) {
+          attributeUpdates.push({ [uc.MediaPlayerAttributes.Volume]: volume });
+        }
+      }
+    })
   };
   const player = new RoonMediaPlayer("zone-1", "Living Room", {}, driver);
   return { player, calls, attributeUpdates, driver };
@@ -200,8 +216,7 @@ test("command: volume up uses the automatic step size of the volume control (0.1
 });
 
 test("command: volume down uses the configured volume step", async (t) => {
-  const { player, calls, attributeUpdates, driver } = createPlayer({ output: output() });
-  (driver as { volumeStep?: number }).volumeStep = 3;
+  const { player, calls, attributeUpdates } = createPlayer({ output: output(), volumeStep: 3 });
   t.is(await player.command(uc.MediaPlayerCommands.VolumeDown), uc.StatusCodes.Ok);
   t.deepEqual(calls[0]?.args, ["output-1", "relative_step", -3]);
   t.deepEqual(attributeUpdates, [{ [uc.MediaPlayerAttributes.Volume]: 17 }]);
@@ -402,13 +417,13 @@ test("command: volume steps while a request is in flight build on the expected v
 
 test("command: Roon's lagging volume is held back until all changes are sent, then taken over", async (t) => {
   const out = output();
-  const { player, attributeUpdates } = createPlayer({ output: out });
-  t.false(player.volumeChangePending);
+  const { player, attributeUpdates, driver } = createPlayer({ output: out });
+  t.false(driver.outputVolumes.pending(out.output_id));
 
   t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
   t.is(await player.command(uc.MediaPlayerCommands.VolumeUp), uc.StatusCodes.Ok);
   // optimistic values only, and the driver must not send Roon's volume from zone updates yet
-  t.true(player.volumeChangePending);
+  t.true(driver.outputVolumes.pending(out.output_id));
   t.deepEqual(
     attributeUpdates.map((a) => a[uc.MediaPlayerAttributes.Volume]),
     [21, 22]
@@ -417,7 +432,7 @@ test("command: Roon's lagging volume is held back until all changes are sent, th
   // Roon applied a different value than expected, e.g. because of a volume limit
   out.volume!.value = 21;
   await new Promise((resolve) => setTimeout(resolve, VOLUME_RECONCILE_DELAY_MS + 100));
-  t.false(player.volumeChangePending);
+  t.false(driver.outputVolumes.pending(out.output_id));
   t.deepEqual(attributeUpdates.at(-1), { [uc.MediaPlayerAttributes.Volume]: 21 });
 });
 

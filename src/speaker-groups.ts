@@ -18,9 +18,9 @@ import * as uc from "@unfoldedcircle/integration-api";
 import type { Output, Volume, Zone } from "node-roon-api";
 import type RoonApiTransport from "node-roon-api-transport";
 import log from "./loggers.js";
+import type { OutputVolumes, VolumeChange } from "./output-volume.js";
 import { delay, mapRoonErrorToStatusCode, roonCall, type RoonCallback } from "./util.js";
 import { calculateStepCount, calculateVolumeNormalized, volumeRange } from "./volume.js";
-import { type VolumeRequest, VolumeCoalescer } from "./volume-coalescer.js";
 import { findZoneOutput } from "./zone-mapping.js";
 
 /** Maximum time to wait until the playback continues after a group change. Recorded: up to 3.8 s. */
@@ -28,8 +28,6 @@ const PLAYBACK_TIMEOUT_MS = 5000;
 /** The playback doesn't continue by itself if it is reported as paused for this time. Recorded: mostly up to 1.5 s. */
 const PLAYBACK_PAUSED_MS = 2500;
 const PLAYBACK_POLL_INTERVAL_MS = 50;
-/** Time after the last group volume request until the volume reported by Roon is used again. */
-const VOLUME_SETTLE_MS = 300;
 
 /** A Roon output as media player of this integration. */
 export interface Player {
@@ -50,6 +48,8 @@ export interface SpeakerGroupsDriver {
   playerOfOutput(output: Output): Player;
   /** The output of a media player, also if it is offline. Undefined if the player is not known. */
   outputIdOfPlayer(entityId: string): string | undefined;
+  /** Volume changes of all outputs. */
+  readonly outputVolumes: OutputVolumes;
   /** The group attributes of the players have changed without a Roon zone update. */
   groupAttributesChanged(): void;
 }
@@ -85,14 +85,6 @@ class CommandError extends Error {
 /** Reports that Roon accepted the first request of a command. */
 type AcceptedCallback = () => void;
 
-/** The volume of an output set by a group volume command. */
-interface GroupLevel {
-  /** Exact volume in percent. The volume of the output is rounded to its step size. */
-  percent: number;
-  /** The rounded volume in native units, as sent to Roon. */
-  value: number;
-}
-
 /**
  * The volume balance group volume changes are based on.
  *
@@ -107,12 +99,12 @@ interface GroupBalance {
 }
 
 /** The volume in percent of the usable range without rounding, or undefined if the output has no volume level. */
-function volumeLevel(v: Volume | undefined | null): number | undefined {
+function volumeLevel(v: Volume | undefined | null, value: number | undefined): number | undefined {
   const range = v ? volumeRange(v) : undefined;
-  if (!range || v?.value === undefined || range.max <= range.min) {
+  if (!range || value === undefined || range.max <= range.min) {
     return undefined;
   }
-  return Math.min(100, Math.max(0, ((v.value - range.min) / (range.max - range.min)) * 100));
+  return Math.min(100, Math.max(0, ((value - range.min) / (range.max - range.min)) * 100));
 }
 
 /** One device step in percent of the usable range. */
@@ -168,12 +160,12 @@ export class SpeakerGroups {
   private queue: Promise<unknown> = Promise.resolve();
   /** A change with several Roon requests is running: the current groups are only an intermediate state. */
   private changing = false;
-  private readonly volumeQueues = new Map<string, VolumeCoalescer>();
-  private readonly groupLevels = new Map<string, GroupLevel>();
+  /**
+   * Exact volume in percent of the last group volume command by output ID. The volume of the output is rounded to its
+   * step size.
+   */
+  private readonly groupLevels = new Map<string, number>();
   private groupBalance: GroupBalance | undefined;
-  private settleTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Roon transport the volume queues were used with. */
-  private volumeTransport: RoonApiTransport | null = null;
 
   constructor(private readonly driver: SpeakerGroupsDriver) {}
 
@@ -612,15 +604,17 @@ export class SpeakerGroups {
    * otherwise: the balance of the group is kept, also with many small changes.
    */
   private level(output: Output): number | undefined {
-    return this.requestedLevel(output) ?? volumeLevel(output.volume);
+    return this.requestedLevel(output) ?? volumeLevel(output.volume, this.driver.outputVolumes.value(output));
   }
 
   /** The requested volume of the last group volume command, or undefined if the volume was changed otherwise. */
   private requestedLevel(output: Output): number | undefined {
-    const requested = this.groupLevels.get(output.output_id);
-    return requested && (this.volumePending || requested.value === output.volume?.value)
-      ? requested.percent
-      : undefined;
+    const percent = this.groupLevels.get(output.output_id);
+    const value = this.driver.outputVolumes.value(output);
+    if (percent === undefined || !output.volume || volumeLevel(output.volume, value) === undefined) {
+      return undefined;
+    }
+    return calculateVolumeNormalized(output.volume, percent / 100).value === value ? percent : undefined;
   }
 
   /** The balance to use for a group volume change: the last one, if neither the group nor a volume was changed since. */
@@ -641,29 +635,25 @@ export class SpeakerGroups {
   }
 
   private setGroupVolume(outputs: Output[], volume: number) {
-    this.useCurrentTransport();
     const current = this.groupVolume(outputs);
     if (current === undefined) {
       throw new CommandError(uc.StatusCodes.BadRequest, "no player of the group has a volume level");
     }
     const balance = this.currentBalance(outputs, current);
+    const changes: VolumeChange[] = [];
     for (const output of outputs) {
       const level = balance.levels.get(output.output_id);
-      const v = output.volume;
-      if (level === undefined || !v) {
-        continue;
+      if (level !== undefined) {
+        const percentage = scaleGroupLevel(level, balance.volume, volume);
+        this.groupLevels.set(output.output_id, percentage);
+        changes.push({ output, percentage });
       }
-      const percent = scaleGroupLevel(level, balance.volume, volume);
-      const { value } = calculateVolumeNormalized(v, percent / 100);
-      this.groupLevels.set(output.output_id, { percent, value });
-      this.volumeQueue(output).absolute(value);
     }
-    this.driver.groupAttributesChanged();
+    this.driver.outputVolumes.setPercentages(changes);
   }
 
   /** Change the group volume by one volume step of the loudest player. Players without a volume level also step. */
   private stepGroupVolume(outputs: Output[], direction: 1 | -1) {
-    this.useCurrentTransport();
     const incremental = outputs.filter((output) => output.volume?.type === "incremental");
     const current = this.groupVolume(outputs);
     if (current === undefined && incremental.length === 0) {
@@ -675,54 +665,8 @@ export class SpeakerGroups {
       this.setGroupVolume(outputs, Math.min(100, Math.max(0, current + direction * step)));
     }
     for (const output of incremental) {
-      this.volumeQueue(output).step(direction);
+      this.driver.outputVolumes.step(output, direction);
     }
-  }
-
-  private volumeQueue(output: Output): VolumeCoalescer {
-    const outputId = output.output_id;
-    let queue = this.volumeQueues.get(outputId);
-    if (!queue) {
-      const send = (request: VolumeRequest) =>
-        this.transportCall((transport, cb) =>
-          // steps are only used for incremental volume controls
-          transport.change_volume(outputId, request.kind === "steps" ? "relative" : "absolute", request.value, cb)
-        );
-      queue = new VolumeCoalescer(output.display_name, send, () => this.scheduleSettled());
-      this.volumeQueues.set(outputId, queue);
-    }
-    return queue;
-  }
-
-  /** Don't wait for volume requests sent over a previous Roon Core connection. */
-  private useCurrentTransport() {
-    if (this.driver.roonTransport !== this.volumeTransport) {
-      this.volumeTransport = this.driver.roonTransport;
-      this.volumeQueues.forEach((queue) => queue.clear());
-      this.volumeQueues.clear();
-      this.groupLevels.clear();
-      this.groupBalance = undefined;
-      clearTimeout(this.settleTimer);
-      this.settleTimer = undefined;
-    }
-  }
-
-  /** True while the volume reported by Roon lags behind the requested group volume. */
-  private get volumePending(): boolean {
-    return (
-      this.volumeTransport === this.driver.roonTransport &&
-      (this.settleTimer !== undefined || [...this.volumeQueues.values()].some((queue) => queue.busy))
-    );
-  }
-
-  private scheduleSettled() {
-    clearTimeout(this.settleTimer);
-    this.settleTimer = setTimeout(() => {
-      this.settleTimer = undefined;
-      if (!this.volumePending) {
-        this.driver.groupAttributesChanged();
-      }
-    }, VOLUME_SETTLE_MS);
   }
 
   /** True if all outputs of the group which can be muted are muted. */

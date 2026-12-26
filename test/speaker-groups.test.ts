@@ -430,6 +430,53 @@ test.serial("group volume: the volume limit of a player set in Roon is its 100 %
   await expectVolumes(100, 50, 100);
   t.is(await command(LIVING, "group_volume", { volume: 80 }), 200);
   await expectVolumes(80, 40, 20);
+
+  // the limit is removed: another level with the same volume
+  core.changeZone(core.output(out(LIVING))!.zone_id, (zone) => {
+    zone.outputs.forEach((o) => delete o.volume!.hard_limit_max);
+  });
+  await expectVolumes(40, 40, 20);
+  t.is(await command(LIVING, "group_volume", { volume: 20 }), 200);
+  await expectVolumes(20, 20, 10);
+});
+
+test.serial("group volume: changes of the group and of a player at the same time", async (t) => {
+  const { core, remote, expectGroups, command } = await start(t);
+  core.groupOutputs([LIVING, KITCHEN].map(out));
+  await expectGroups([[LIVING, KITCHEN]], [LIVING, KITCHEN]);
+  // a real Core applies volume changes on a 500 ms tick
+  core.volumeDelayMs = 100;
+
+  const since = remote.events.length;
+  t.is(await command(KITCHEN, "group_volume", { volume: 20 }), 200);
+  t.is(await command(LIVING, "volume_up"), 200);
+  t.is(await command(LIVING, "volume_up"), 200);
+  t.is(await command(KITCHEN, "group_volume", { volume: 11 }), 200);
+  await delay(700);
+  t.deepEqual(volumes(core, LIVING, KITCHEN), [11, 5]);
+
+  // one request at a time for each output, the volume steps in between are replaced by the new group volume
+  const requests = (id: string) =>
+    core
+      .requestsOf("change_volume")
+      .filter((r) => r.body.output_id === out(id))
+      .map((r) => [r.body.how, r.body.value]);
+  t.deepEqual(requests(LIVING), [
+    ["absolute", 20],
+    ["absolute", 11]
+  ]);
+  t.deepEqual(requests(KITCHEN), [
+    ["absolute", 10],
+    ["absolute", 5]
+  ]);
+
+  // all volumes follow right away, and never jump back
+  const sent = (id: string, name: "volume" | "group_volume") =>
+    remote.entityChanges(id, since).flatMap((a) => (a[name] === undefined ? [] : [a[name]]));
+  t.deepEqual(sent(LIVING, "volume"), [20, 21, 22, 11]);
+  t.deepEqual(sent(KITCHEN, "volume"), [10, 5]);
+  t.deepEqual(sent(LIVING, "group_volume"), [20, 21, 22, 11]);
+  t.deepEqual(sent(KITCHEN, "group_volume"), [20, 21, 22, 11]);
 });
 
 test.serial("group volume: players with +/- only, without volume control and in standby", async (t) => {
