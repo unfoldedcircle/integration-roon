@@ -1142,7 +1142,8 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
 
   private updateEntityFromZone(entityId: string, zone: Zone): boolean {
     if (!this.driver.getConfiguredEntities().contains(entityId)) {
-      log.info(`Configured entity not found, not updating: ${zone.display_name}`);
+      // logged on every change of a zone which isn't added on the Remote
+      log.debug(`Configured entity not found, not updating: ${zone.display_name}`);
       return false;
     }
     const entity = this.driver.getConfiguredEntities().getEntity(entityId) as RoonMediaPlayer;
