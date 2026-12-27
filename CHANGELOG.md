@@ -24,6 +24,8 @@ _Changes in the next release_
 - Volume: the shown volume jumped back to the comfort limit of Roon while changing the volume above it ([#171](https://github.com/unfoldedcircle/integration-roon/issues/171)).
 - A volume control which is added, removed or changed in the Roon audio settings after the setup is taken over. The Remote didn't show a volume control for outputs which had a fixed volume during the setup ([#173](https://github.com/unfoldedcircle/integration-roon/issues/173)).
 - Volume buttons which change all outputs of a grouped zone: the shown volume of all entities in the group follows right away, and changes of several entities are sent to Roon one after the other.
+- Power on and toggle returned an error for a device which is controlled by another Roon extension, although it was switched on.
+- The mute toggle command never unmuted a device with a volume control which only supports +/-.
 - Media browsing: the first pages of a long play queue are loaded faster.
 - Live radio: the title and artist of the song were shown as artist and album. The station is shown as album now.
 - Media browsing: albums, artists and tracks with the same title as an entry of Roon, e.g. "Queue" or "Settings", are shown.

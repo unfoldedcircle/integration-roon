@@ -187,6 +187,9 @@ export function getLoopMode(repeat: unknown): LoopSetting | undefined {
   }
 }
 
+/** Maximum time until a device has to report that it is switched on, if Roon answers with an error. */
+const SWITCH_ON_TIMEOUT_MS = 2000;
+
 /**
  * Find the source control of an output that can be used for power on / standby.
  *
@@ -430,7 +433,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
           return this.stepVolume(-1);
 
         case uc.MediaPlayerCommands.MuteToggle:
-          return await this.mute(this.attributes?.[uc.MediaPlayerAttributes.Muted] ? "unmute" : "mute");
+          return await this.mute(this.isMuted() ? "unmute" : "mute");
 
         case uc.MediaPlayerCommands.Mute:
           return await this.mute("mute");
@@ -1156,7 +1159,26 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     const results = await Promise.all(
       outputs.map((o) => this.transportCall(how, (transport, cb) => transport.mute(o.output_id, how, cb)))
     );
-    return results.find((status) => status !== uc.StatusCodes.Ok) ?? uc.StatusCodes.Ok;
+    const result = results.find((status) => status !== uc.StatusCodes.Ok) ?? uc.StatusCodes.Ok;
+    if (result === uc.StatusCodes.Ok) {
+      this.lastMute = how;
+    }
+    return result;
+  }
+
+  /** The last successful mute command. */
+  private lastMute?: "mute" | "unmute";
+
+  /**
+   * Roon doesn't report the mute state of a volume control with +/- only, also if the device reports it to Roon. Then the
+   * last command decides: otherwise the toggle could never unmute.
+   */
+  private isMuted(): boolean {
+    const volume = this.roonDriver.getDefaultZoneOutput(this.id)?.volume;
+    if (volume?.type === "incremental" && volume.is_muted === undefined) {
+      return this.lastMute === "mute";
+    }
+    return this.attributes?.[uc.MediaPlayerAttributes.Muted] === true;
   }
 
   private async roonControl(control: ControlAction): Promise<uc.StatusCodes> {
@@ -1189,8 +1211,32 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       return await this.roonControl("play");
     }
     return await this.transportCall("convenience switch", (transport, cb) =>
-      transport.convenience_switch(output.output_id, { control_key: source.control_key }, cb)
+      transport.convenience_switch(output.output_id, { control_key: source.control_key }, (error) => {
+        if (error === "SourceControlNotFound") {
+          // Roon (2.76) also answers this for a valid source control and switches the device on afterwards
+          this.waitUntilSwitchedOn(source.control_key).then((on) => cb(on ? false : error));
+        } else {
+          cb(error);
+        }
+      })
     );
+  }
+
+  /** Wait until Roon reports that a source control is selected, i.e. switched on. */
+  private async waitUntilSwitchedOn(controlKey: string | undefined): Promise<boolean> {
+    const end = Date.now() + SWITCH_ON_TIMEOUT_MS;
+    for (;;) {
+      const status = this.roonDriver
+        .getDefaultZoneOutput(this.id)
+        ?.source_controls?.find((source) => source.control_key === controlKey)?.status;
+      if (status === "selected") {
+        return true;
+      }
+      if (Date.now() >= end) {
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
 
   /**
