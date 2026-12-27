@@ -339,6 +339,21 @@ test("command: mute and unmute are sent as discrete commands, mute_toggle uses t
   t.is(await noOutput.player.command(uc.MediaPlayerCommands.Unmute), uc.StatusCodes.ServiceUnavailable);
 });
 
+test("command mute_toggle: the last command decides if Roon doesn't report the mute state", async (t) => {
+  const out = output();
+  out.volume = { type: "incremental" };
+  const { player, calls } = createPlayer({ output: out });
+  for (let i = 0; i < 3; i++) {
+    t.is(await player.command(uc.MediaPlayerCommands.MuteToggle), uc.StatusCodes.Ok);
+  }
+  t.is(await player.command(uc.MediaPlayerCommands.Unmute), uc.StatusCodes.Ok);
+  t.is(await player.command(uc.MediaPlayerCommands.MuteToggle), uc.StatusCodes.Ok);
+  t.deepEqual(
+    calls.map((c) => c.args[1]),
+    ["mute", "unmute", "mute", "unmute", "mute"]
+  );
+});
+
 test("simple commands: names follow the simple command rules", (t) => {
   for (const name of Object.values(SimpleCommands)) {
     t.regex(name, /^[A-Z0-9/_.:+#*°@%()?-]{1,20}$/);
@@ -654,6 +669,28 @@ test("command toggle: the status of the standby source control decides, not the 
       t.deepEqual(calls, [{ method, args: ["output-1", { control_key: "1" }] }], `${state} ${status}`);
     }
   }
+});
+
+test("command on: Roon answers SourceControlNotFound and switches the device on afterwards", async (t) => {
+  const out = output([{ display_name: "Amp", status: "standby", supports_standby: true, control_key: "1" }]);
+  const { player, calls } = createPlayer({ result: "SourceControlNotFound", output: out });
+  const pending = player.command(uc.MediaPlayerCommands.On);
+  setTimeout(() => (out.source_controls![0]!.status = "selected"), 100);
+  t.is(await pending, uc.StatusCodes.Ok);
+  // already on
+  t.is(await player.command(uc.MediaPlayerCommands.On), uc.StatusCodes.Ok);
+  t.deepEqual(
+    calls.map((c) => c.method),
+    ["convenience_switch", "convenience_switch"]
+  );
+});
+
+test("command on: an error is returned if the device stays off", async (t) => {
+  const { player } = createPlayer({
+    result: "SourceControlNotFound",
+    output: output([{ display_name: "Amp", status: "standby", supports_standby: true, control_key: "1" }])
+  });
+  t.not(await player.command(uc.MediaPlayerCommands.On), uc.StatusCodes.Ok);
 });
 
 test("command toggle: the entity state decides without a usable source control", async (t) => {
