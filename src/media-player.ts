@@ -29,7 +29,8 @@ import { MediaPositionTracker } from "./media-position.js";
 import { isGroupCommand, type SpeakerGroups } from "./speaker-groups.js";
 import { fetchQueue, playFromHere, type QueueItem } from "./roon-queue.js";
 
-const EXCLUDE_ITEMS = [
+/** Play entries and actions of Roon: the Remote has its own play function. */
+const ACTION_TITLES: ReadonlySet<string> = new Set([
   "Play Album",
   "Play Artist",
   "Play Playlist",
@@ -42,12 +43,27 @@ const EXCLUDE_ITEMS = [
   "Add Next",
   "Play Radio",
   "Play Work",
-  "Play Tag",
-  "Settings",
-  "Search",
-  "Search Tidal",
-  "Search Qobuz"
-];
+  "Play Tag"
+]);
+
+/** Search entries: the Remote has its own search function. */
+const SEARCH_TITLES: ReadonlySet<string> = new Set(["Search", "Search Tidal", "Search Qobuz"]);
+
+/**
+ * Roon entries which are not shown on the Remote.
+ *
+ * The title alone is not enough, music can have the same one: an album or artist is a list, a track has a subtitle with
+ * its artist. Search entries always have an input prompt, and the settings are at the top level only.
+ */
+function isHiddenItem(item: Item, isRootNavigation: boolean): boolean {
+  if (ACTION_TITLES.has(item.title)) {
+    return item.hint !== "list" && !item.subtitle;
+  }
+  if (SEARCH_TITLES.has(item.title)) {
+    return !!item.input_prompt;
+  }
+  return isRootNavigation && item.title === "Settings";
+}
 
 /** Media type of items returned by a search: their item keys belong to the Roon `search` hierarchy. */
 const SEARCH_MEDIA_TYPE = "search";
@@ -953,7 +969,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
   ): uc.BrowseMediaItem[] {
     const isRootNavigation = (override?.hierarchy ?? "browse") === "browse" && override?.listLevel === 0;
     return items
-      .filter((item) => !EXCLUDE_ITEMS.includes(item.title))
+      .filter((item) => !isHiddenItem(item, isRootNavigation))
       .map((item) => {
         const title = displayTitle(item.title);
         const isPathBrowsing = typeof override?.mediaPath === "string";

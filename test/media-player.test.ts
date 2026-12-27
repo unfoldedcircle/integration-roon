@@ -510,3 +510,36 @@ test("search: pagination reports the returned items and the total count", async 
   // search results at the top level of the search hierarchy stay playable
   t.true(result.media.every((item) => item.can_play && item.can_browse && item.media_type === "search"));
 });
+
+test("browse: Roon's own entries are hidden, but not music with the same title", async (t) => {
+  const pages: Record<number, Item[]> = {
+    0: [
+      { title: "Library", item_key: "0:1", hint: "list" },
+      { title: "Settings", item_key: "0:2", hint: "list" }
+    ],
+    1: [
+      { title: "Search", item_key: "1:1", hint: "list", input_prompt: { prompt: "Search", action: "Go" } },
+      { title: "Play Album", item_key: "1:2", hint: "action_list" },
+      { title: "Queue", item_key: "1:3", hint: "action" },
+      // the actions of a tag have no hint
+      { title: "Start Radio", item_key: "1:4", hint: null },
+      // an album or artist, and a track
+      { title: "Queue", subtitle: "Artist", item_key: "1:5", hint: "list" },
+      { title: "Settings", item_key: "1:6", hint: "list" },
+      { title: "Search", subtitle: "3 Albums", item_key: "1:7", hint: "list" },
+      { title: "Play Now", subtitle: "Artist", item_key: "1:8", hint: "action_list" }
+    ]
+  };
+  const result = (level: number): BrowseAndLoadResult => ({
+    list: { level, title: "List", count: pages[level]!.length },
+    items: pages[level]!
+  });
+  const player = createTestPlayer({ browseAndLoad: async (opts) => result(opts.pop_all ? 0 : 1) });
+
+  const ids = async (options: uc.BrowseOptions) =>
+    ((await player.browse(options)) as uc.BrowseResult).media!.items!.map((item) => item.media_id);
+  const paging = new uc.Paging(1, 10);
+  // the play queue is added by the driver
+  t.deepEqual(await ids({ paging }), ["queue", "0:1"]);
+  t.deepEqual(await ids({ media_id: "0:1", media_type: "library", paging }), ["1:5", "1:6", "1:7", "1:8"]);
+});
