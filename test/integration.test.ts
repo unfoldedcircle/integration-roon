@@ -1124,6 +1124,35 @@ test.serial("media browsing: two Remotes can browse with different entities at t
   );
 });
 
+test.serial("a long play queue is only loaded up to the requested page", async (t) => {
+  const zones = defaultZones();
+  zones[0]!.queue_items_remaining = 1200;
+  const { core, remote } = await start(t, { zones });
+  core.queues.set(
+    LIVING,
+    Array.from({ length: 1200 }, (_, i) => queueItem(i + 1, `Track ${i + 1}`, "Artist", "Album", 200))
+  );
+  const page = async (page: number, limit: number) => {
+    const { code, msg_data: data } = await remote.request("browse_media", {
+      entity_id: LIVING,
+      media_id: "queue",
+      media_type: "queue",
+      paging: { page, limit }
+    });
+    t.is(code, 200);
+    const titles = data.media.items.map((item: Record<string, unknown>) => item.title);
+    return { first: titles[0], last: titles.at(-1), loaded: titles.length, count: data.pagination.count };
+  };
+  const requested = () => core.requestsOf("subscribe_queue").map((r) => r.body.max_item_count);
+
+  t.deepEqual(await page(1, 20), { first: "Track 1", last: "Track 20", loaded: 20, count: 500 });
+  t.deepEqual(await page(3, 20), { first: "Track 41", last: "Track 60", loaded: 20, count: 500 });
+  // only the first 500 items are offered
+  t.deepEqual(await page(17, 30), { first: "Track 481", last: "Track 500", loaded: 20, count: 500 });
+  t.deepEqual(await page(18, 30), { first: undefined, last: undefined, loaded: 0, count: 500 });
+  t.deepEqual(requested(), [20, 60, 500]);
+});
+
 test.serial("the play queue can be browsed and playback continued from a queue item", async (t) => {
   const { core, remote } = await start(t);
   core.queues.set(LIVING, [
