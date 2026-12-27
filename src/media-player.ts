@@ -27,7 +27,7 @@ import type { OutputVolumes } from "./output-volume.js";
 import { volumeRange } from "./volume.js";
 import { MediaPositionTracker } from "./media-position.js";
 import { isGroupCommand, type SpeakerGroups } from "./speaker-groups.js";
-import { fetchQueue, playFromHere, type QueueItem } from "./roon-queue.js";
+import { fetchQueue, MAX_QUEUE_ITEMS, playFromHere, type QueueItem } from "./roon-queue.js";
 
 /** Play entries and actions of Roon: the Remote has its own play function. */
 const ACTION_TITLES: ReadonlySet<string> = new Set([
@@ -161,6 +161,8 @@ export interface RoonDriver {
    * keeps working if the output is grouped with other outputs. Falls back to the entity ID (the configured zone ID).
    */
   getZoneOrOutputId(entityId: string): string;
+  /** The number of items in the play queue of an entity, as reported by Roon. */
+  getQueueLength?(entityId: string): number | undefined;
   setEntityState(entityId: string, state: uc.MediaPlayerStates): void;
   /** Volume changes of all outputs. */
   readonly outputVolumes: OutputVolumes;
@@ -771,8 +773,16 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
     if (!transport) {
       return uc.StatusCodes.ServiceUnavailable;
     }
-    const queue = await fetchQueue(transport, this.zoneOrOutputId);
-    const page = queue.slice(options.paging.offset, options.paging.offset + options.paging.limit);
+    // Roon always returns the queue from its start: a long queue takes more than a second
+    const { offset, limit } = options.paging;
+    const requested = Math.min(offset + limit, MAX_QUEUE_ITEMS);
+    const queue = offset < MAX_QUEUE_ITEMS ? await fetchQueue(transport, this.zoneOrOutputId, requested) : [];
+    const page = queue.slice(offset, offset + limit);
+    // less than requested: this is the whole queue
+    const count =
+      offset < MAX_QUEUE_ITEMS && queue.length < requested
+        ? queue.length
+        : Math.min(Math.max(this.roonDriver.getQueueLength?.(this.id) ?? 0, queue.length), MAX_QUEUE_ITEMS);
     const items = page.map((item) => this.convertQueueItem(item));
     const browseItem = new uc.BrowseMediaItem(QUEUE_MEDIA_ID, QUEUE_TITLE, {
       media_class: KnownMediaClass.Playlist,
@@ -781,7 +791,7 @@ export class RoonMediaPlayer extends uc.MediaPlayer {
       can_play: false,
       items
     });
-    return uc.BrowseResult.fromPaging(browseItem, options.paging, queue.length);
+    return uc.BrowseResult.fromPaging(browseItem, options.paging, count);
   }
 
   private convertQueueItem(item: QueueItem): uc.BrowseMediaItem {

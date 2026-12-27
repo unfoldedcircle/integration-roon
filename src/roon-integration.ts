@@ -1439,6 +1439,10 @@ export default class RoonDriver implements RoonDriverInterface, OutputVolumesDri
     return entityOutputId(this.config.getZone(entityId)) ?? entityId;
   }
 
+  public getQueueLength(entityId: string): number | undefined {
+    return this.currentZone(entityId)?.queue_items_remaining;
+  }
+
   public setEntityState(entityId: string, state: uc.MediaPlayerStates) {
     // ignore zone if it's not in our zone configuration
     if (!this.config.hasZone(entityId)) {
