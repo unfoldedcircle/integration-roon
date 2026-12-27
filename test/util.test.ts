@@ -93,6 +93,35 @@ test("mediaPlayerAttributesFromZone: image URL is empty without image key or res
   );
 });
 
+test("mediaPlayerAttributesFromZone: live radio shows the title and artist of the song, and the station as album", (t) => {
+  // the lines as recorded with a real Core: three_line is station / title / artist, two_line is station / "artist - title"
+  const lines = (attr: uc.EntityAttributes) => [attr.media_title, attr.media_artist, attr.media_album];
+  const attributes = (nowPlaying: object) => lines(mediaPlayerAttributesFromZone(createZone(nowPlaying)));
+  t.deepEqual(
+    attributes({
+      one_line: { line1: "Artist - Song" },
+      two_line: { line1: "Station", line2: "Artist - Song" },
+      three_line: { line1: "Station", line2: "Song", line3: "Artist" }
+    }),
+    ["Song", "Artist", "Station"]
+  );
+  // the station doesn't send titles, or not yet
+  t.deepEqual(
+    attributes({
+      one_line: { line1: "Station" },
+      two_line: { line1: "Station", line2: "" },
+      three_line: { line1: "Station", line2: "", line3: "" }
+    }),
+    ["Station", "", ""]
+  );
+  // a track
+  t.deepEqual(attributes({ three_line: { line1: "Song", line2: "Artist", line3: "Album" }, length: 200 }), [
+    "Song",
+    "Artist",
+    "Album"
+  ]);
+});
+
 test("isLiveStream: a now-playing item without a length is a live stream", (t) => {
   t.true(isLiveStream(createZone({ one_line: { line1: "Radio" }, seek_position: 12 })));
   t.true(isLiveStream(createZone({ one_line: { line1: "Radio" }, length: 0 })));
@@ -116,7 +145,8 @@ test("mediaPlayerAttributesFromZone: a live radio station has media type radio a
   t.is(attr[uc.MediaPlayerAttributes.MediaType], uc.KnownMediaContentType.Radio);
   t.is(attr[uc.MediaPlayerAttributes.MediaPosition], 0);
   t.is(attr[uc.MediaPlayerAttributes.MediaDuration], 0);
-  t.is(attr[uc.MediaPlayerAttributes.MediaTitle], "Radio SRF Virus");
+  t.is(attr[uc.MediaPlayerAttributes.MediaTitle], "Artist - Title");
+  t.is(attr[uc.MediaPlayerAttributes.MediaAlbum], "Radio SRF Virus");
 });
 
 test("mediaPlayerAttributesFromZone: a track has media type music and its position", (t) => {
@@ -136,7 +166,8 @@ test("mediaPlayerAttributesFromZone: falls back to two_line without three_line",
   const attr = mediaPlayerAttributesFromZone(
     createZone({
       one_line: { line1: "Title - Artist" },
-      two_line: { line1: "Title", line2: "Artist" }
+      two_line: { line1: "Title", line2: "Artist" },
+      length: 200
     })
   );
 

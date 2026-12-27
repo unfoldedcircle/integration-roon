@@ -157,9 +157,19 @@ export const mediaPlayerAttributesFromZone = (zone: Zone, imageUrl?: ImageUrlRes
   if (nowPlaying) {
     // Use the most detailed display lines available. Never send `undefined`: it is dropped from the JSON message and
     // the Remote would keep showing the previous value.
-    mediaTitle = nowPlaying.three_line?.line1 ?? nowPlaying.two_line?.line1 ?? nowPlaying.one_line?.line1 ?? "";
-    mediaArtist = nowPlaying.three_line?.line2 ?? nowPlaying.two_line?.line2 ?? "";
-    mediaAlbum = nowPlaying.three_line?.line3 ?? "";
+    const line1 = nowPlaying.three_line?.line1 ?? nowPlaying.two_line?.line1 ?? nowPlaying.one_line?.line1 ?? "";
+    const line2 = nowPlaying.three_line?.line2 ?? nowPlaying.two_line?.line2 ?? "";
+    const line3 = nowPlaying.three_line?.line3 ?? "";
+    if (isLiveStream(zone) && line2) {
+      // Live radio: station, title, artist. The title is empty if the station doesn't send it.
+      mediaTitle = line2;
+      mediaArtist = line3;
+      mediaAlbum = line1;
+    } else {
+      mediaTitle = line1;
+      mediaArtist = line2;
+      mediaAlbum = line3;
+    }
 
     if (nowPlaying.length) {
       mediaDuration = nowPlaying.length;
