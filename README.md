@@ -231,3 +231,11 @@ Please read our [contribution guidelines](CONTRIBUTING.md) before opening a pull
 
 This project is licensed under the [**Mozilla Public License 2.0**](https://choosealicense.com/licenses/mpl-2.0/).
 See the [LICENSE](LICENSE) file for details.
+
+The licenses of the npm packages which are shipped with the integration are listed in
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). The file is part of the installation archive. It is created from
+the installed packages and updated for each release:
+
+```shell
+npm run licenses
+```
