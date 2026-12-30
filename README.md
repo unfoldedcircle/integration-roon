@@ -213,6 +213,15 @@ npm run i18n:driver
 The tests check that `driver.json` is up to date, that every translation is a valid message with the placeholders of
 the English text, and that every text is used.
 
+## Releases
+
+A release is prepared as a pull request with the [release skill](.claude/skills/release/SKILL.md) of Claude Code, which
+also describes the manual steps:
+
+1. `/release x.y.z` creates the pull request with the version, changelog and license updates.
+2. Review and merge the pull request.
+3. `/release tag x.y.z` creates the annotated tag. This starts the GitHub release build.
+
 ## Versioning
 
 We use [SemVer](http://semver.org/) for versioning. For the versions available, see the

@@ -67,19 +67,17 @@ jobs:
           git fetch origin +refs/tags/*:refs/tags/*
           echo "VERSION=$(git describe --match "v[0-9]*" --tags HEAD --always)" >> $GITHUB_ENV
 
-      - name: Verify driver.json version for release build
-        if: contains(github.ref, 'tags/v')
-        run: |
-          DRIVER_VERSION="v$(jq .version -r driver.json)"
-          if [ "${{ env.VERSION }}" != "$DRIVER_VERSION" ]; then
-            echo "Version in driver.json ($DRIVER_VERSION) doesn't match git version tag (${{ env.VERSION }})!"
-            exit 1
-          fi
-
       - name: Setup node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce #v7.2.0
         with:
           node-version-file: ".nvmrc"
+
+      # Release pull requests must use the branch name release/vx.y.z
+      - name: Verify versions and changelog for release build
+        if: contains(github.ref, 'tags/v') || startsWith(github.head_ref, 'release/v')
+        run: |
+          RELEASE="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          node tools/release.mjs check "${RELEASE##*v}"
 
       - name: Build
         run: |
@@ -92,7 +90,7 @@ jobs:
         run: npm ci --omit=dev --omit=optional
 
       - name: Verify third-party licenses for release build
-        if: contains(github.ref, 'tags/v') || startsWith(github.head_ref, 'release/')
+        if: contains(github.ref, 'tags/v') || startsWith(github.head_ref, 'release/v')
         run: npm run licenses -- --check
 
       # The licenses in the repository are updated for a release, development builds might use newer packages.
@@ -225,11 +223,17 @@ jobs:
         run: |
           for filename in *.tar.gz; do echo "sha256  `sha256sum $filename`" >> ${{ env.HASH_FILENAME }}; done;
 
+      - name: Create release notes from changelog
+        if: "contains(github.ref, 'tags/v')"
+        run: node main/tools/release.mjs notes "${GITHUB_REF_NAME#v}" > release-notes.md
+
+      # The list of pull requests is appended to the release notes
       - name: Create Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 #v3.0.5
         if: "contains(github.ref, 'tags/v')"
         with:
           prerelease: false
+          body_path: release-notes.md
           generate_release_notes: true
           files: |
             *.tar.gz
