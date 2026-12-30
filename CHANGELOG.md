@@ -9,40 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 _Changes in the next release_
 
+---
+
+## 0.9.0 - 2026-12-30
+
 ### Added
 
-- Speaker groups: media-player entities can be grouped and ungrouped, with the volume and mute state of the group. Requires a Remote firmware with support for speaker groups.
-- Playback transfer: a media-player entity can take over the playback of another one.
+- Speaker groups: media-player entities can be grouped and ungrouped, with a volume and mute control for the group. Requires a Remote firmware with support for speaker groups ([#169](https://github.com/unfoldedcircle/integration-roon/pull/169)).
+- Playback transfer: a media-player entity can take over the playback of another one. Requires a Remote firmware with support for it ([#169](https://github.com/unfoldedcircle/integration-roon/pull/169)).
 
 ### Changed
 
-- Volume: 0 to 100 % is the range between the volume limits set in Roon. Without limits, nothing changes ([#170](https://github.com/unfoldedcircle/integration-roon/issues/170)).
+- Volume: 0 to 100 % is now the range between the volume limits set in Roon. For zones with a limit, a volume set in an activity might have to be adjusted ([#170](https://github.com/unfoldedcircle/integration-roon/issues/170), [#174](https://github.com/unfoldedcircle/integration-roon/pull/174)).
+- Update dependencies and GitHub Actions.
 
 ### Fixed
 
-- Volume: the slider could exceed the volume limits set in Roon, and send values which are not a multiple of the volume step of the device ([#170](https://github.com/unfoldedcircle/integration-roon/issues/170)).
-- Volume: the shown volume jumped back to the comfort limit of Roon while changing the volume above it ([#171](https://github.com/unfoldedcircle/integration-roon/issues/171)).
-- A volume control which is added, removed or changed in the Roon audio settings after the setup is taken over. The Remote didn't show a volume control for outputs which had a fixed volume during the setup ([#173](https://github.com/unfoldedcircle/integration-roon/issues/173)).
-- Volume buttons which change all outputs of a grouped zone: the shown volume of all entities in the group follows right away, and changes of several entities are sent to Roon one after the other.
-- Power on and toggle returned an error for a device which is controlled by another Roon extension, although it was switched on.
-- The mute toggle command never unmuted a device with a volume control which only supports +/-.
-- Media browsing: the first pages of a long play queue are loaded faster.
-- Live radio: the title and artist of the song were shown as artist and album. The station is shown as album now.
-- Media browsing: albums, artists and tracks with the same title as an entry of Roon, e.g. "Queue" or "Settings", are shown.
-- Media browsing: if Roon returns a message instead of playing an item, an error is returned, and no other item of the open list is played.
-- The toggle command switches off a device which is on, but not playing, if Roon can switch it on and off ([#172](https://github.com/unfoldedcircle/integration-roon/issues/172)).
-- Volume commands for an output without a volume control are ignored instead of returning an error, e.g. in the sequence of an activity.
-- Media browsing: items of an already loaded page could no longer be opened or played ("Bad request") after the next page of a long list was loaded.
-- Media browsing: another live radio station can be played from the same list, without opening the list again ([#150](https://github.com/unfoldedcircle/integration-roon/issues/150)).
-- Media browsing: tags can be played. The item "Play Tag" is hidden, like the play actions of albums and playlists ([#155](https://github.com/unfoldedcircle/integration-roon/issues/155)).
-- Media browsing: items of already loaded pages stay usable after a reconnect to the Roon Core, e.g. after standby ([#151](https://github.com/unfoldedcircle/integration-roon/issues/151)).
-- Media browsing: playing an item which was loaded before a restart of the Roon Core returned success without playing anything ([#151](https://github.com/unfoldedcircle/integration-roon/issues/151)).
-- Media browsing: browsing or searching with one media-player entity no longer closes the lists shown for another entity ([#152](https://github.com/unfoldedcircle/integration-roon/issues/152)).
-- Media search: items of the first page stay usable after loading the next page of the search result ([#153](https://github.com/unfoldedcircle/integration-roon/issues/153)).
-- Media browsing: "Not Found" in a smart playlist is no longer shown as a playable item, and playing the smart playlist returns "not found" instead of a server error. The Roon API doesn't support smart playlists ([#154](https://github.com/unfoldedcircle/integration-roon/issues/154)).
-- Media browsing and search: "Play next" and "Add to queue" played the item immediately. They now return "not found" for artists, composers, genres and tags, where Roon doesn't offer them ([#166](https://github.com/unfoldedcircle/integration-roon/issues/166)).
-
----
+- Volume: the slider could exceed the volume limits set in Roon, and send values the device doesn't support ([#170](https://github.com/unfoldedcircle/integration-roon/issues/170), [#174](https://github.com/unfoldedcircle/integration-roon/pull/174)).
+- Volume: the shown volume jumped back to the comfort limit of Roon while setting a higher volume ([#171](https://github.com/unfoldedcircle/integration-roon/issues/171), [#174](https://github.com/unfoldedcircle/integration-roon/pull/174)).
+- Volume: a volume control which is added, removed or changed in Roon after the setup is now shown correctly ([#173](https://github.com/unfoldedcircle/integration-roon/issues/173), [#175](https://github.com/unfoldedcircle/integration-roon/pull/175)).
+- Volume commands for an output without a volume control are ignored instead of returning an error, e.g. in the sequence of an activity ([#175](https://github.com/unfoldedcircle/integration-roon/pull/175)).
+- Volume buttons which change all outputs of a grouped zone: the shown volume of all entities in the group follows right away ([#176](https://github.com/unfoldedcircle/integration-roon/pull/176)).
+- The toggle command switches off a device which is on, but not playing, if Roon can switch it on and off ([#172](https://github.com/unfoldedcircle/integration-roon/issues/172), [#177](https://github.com/unfoldedcircle/integration-roon/pull/177)).
+- Devices controlled by another Roon extension: power on and toggle no longer return an error if the device was switched on ([#184](https://github.com/unfoldedcircle/integration-roon/pull/184)).
+- The mute toggle command can unmute devices which only support volume up and down ([#184](https://github.com/unfoldedcircle/integration-roon/pull/184)).
+- Live radio: the title and artist of the song are shown in the right fields, and the station as album ([#182](https://github.com/unfoldedcircle/integration-roon/pull/182)).
+- Media browsing: items of a long list could no longer be opened or played ("Bad request") after the next page was loaded. Contributed by @ricohageman, thanks! ([#149](https://github.com/unfoldedcircle/integration-roon/pull/149)).
+- Media browsing: another live radio station can be played from the same list, without opening the list again ([#150](https://github.com/unfoldedcircle/integration-roon/issues/150), [#156](https://github.com/unfoldedcircle/integration-roon/pull/156)).
+- Media browsing: tags can be played ([#155](https://github.com/unfoldedcircle/integration-roon/issues/155), [#157](https://github.com/unfoldedcircle/integration-roon/pull/157)).
+- Media browsing: items stay usable after a reconnect to the Roon Core, e.g. after standby. After a restart of the Roon Core, playing an old item returns an error instead of doing nothing ([#151](https://github.com/unfoldedcircle/integration-roon/issues/151), [#159](https://github.com/unfoldedcircle/integration-roon/pull/159)).
+- Media browsing: using one media-player entity no longer closes the lists shown for another entity ([#152](https://github.com/unfoldedcircle/integration-roon/issues/152), [#160](https://github.com/unfoldedcircle/integration-roon/pull/160)).
+- Media browsing: smart playlists, which the Roon API doesn't support, no longer show a playable item "Not Found" ([#154](https://github.com/unfoldedcircle/integration-roon/issues/154), [#163](https://github.com/unfoldedcircle/integration-roon/pull/163)).
+- Media browsing: albums, artists and tracks with the same title as an entry of Roon are shown, e.g. "Queue" or "Settings" ([#179](https://github.com/unfoldedcircle/integration-roon/pull/179)).
+- Media browsing: another item could be played if Roon returned a message instead of playing the selected one ([#178](https://github.com/unfoldedcircle/integration-roon/pull/178)).
+- Media browsing: a long play queue is loaded faster ([#183](https://github.com/unfoldedcircle/integration-roon/pull/183)).
+- Media search: items of the first page stay usable after loading the next page ([#153](https://github.com/unfoldedcircle/integration-roon/issues/153), [#162](https://github.com/unfoldedcircle/integration-roon/pull/162)).
+- "Play next" and "Add to queue" no longer play the item immediately. They return an error where Roon doesn't offer them: artists, composers, genres and tags ([#166](https://github.com/unfoldedcircle/integration-roon/issues/166), [#167](https://github.com/unfoldedcircle/integration-roon/pull/167)).
 
 ## 0.8.0 - 2026-12-16
 
