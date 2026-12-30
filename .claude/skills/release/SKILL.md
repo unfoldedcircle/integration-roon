@@ -17,6 +17,9 @@ Arguments: `$ARGUMENTS`
 The repository is `unfoldedcircle/integration-roon`. Pass `-R unfoldedcircle/integration-roon` to `gh`, there can be
 several remotes. The commands use the remote `origin`: check with `git remote -v` that it is this repository.
 
+`<main checkout>` is the first entry of `git worktree list`. Worktrees are always created from there: the paths are
+relative, and the current directory might be another worktree from an earlier step.
+
 Never merge the pull request, and never move or delete an existing release tag.
 
 ## Prepare
@@ -24,6 +27,7 @@ Never merge the pull request, and never move or delete an existing release tag.
 1. Create a worktree, to not touch local changes of the user. Run all following commands in it:
 
    ```shell
+   cd <main checkout>
    git fetch origin main 'refs/tags/v*:refs/tags/v*'
    git worktree add --no-track -b release/vX.Y.Z .claude/worktrees/release-vX.Y.Z origin/main
    cd .claude/worktrees/release-vX.Y.Z
@@ -104,6 +108,7 @@ The tag starts the release build, and the published release can't be taken back:
 3. Create the tag message from the changelog of the merge commit, in a temporary directory outside of the repository:
 
    ```shell
+   cd <main checkout>
    git worktree add --detach .claude/worktrees/tag-vX.Y.Z <merge commit>
    cd .claude/worktrees/tag-vX.Y.Z
    (echo "Release vX.Y.Z"; echo; node tools/release.mjs notes X.Y.Z) > <temporary directory>/tag-message.md
@@ -119,5 +124,5 @@ The tag starts the release build, and the published release can't be taken back:
    gh release view vX.Y.Z -R unfoldedcircle/integration-roon
    ```
 
-6. Remove the worktrees `release-vX.Y.Z` and `tag-vX.Y.Z` with `git worktree remove`, and the local branch
-   `release/vX.Y.Z`. Give the user the link to the release.
+6. Go back to `<main checkout>`. Remove the worktrees `release-vX.Y.Z` and `tag-vX.Y.Z` with `git worktree remove`, and
+   the local branch `release/vX.Y.Z`. Give the user the link to the release.
