@@ -11,7 +11,8 @@
     "test": "npm run build && ava \"dist/test/**/*.test.js\"",
     "build": "tsc && rm -rf dist/src/locales && cp -r src/locales dist/src/",
     "start": "npm run build && node dist/src/index.js",
-    "i18n:driver": "node tools/i18n-driver-json.mjs"
+    "i18n:driver": "node tools/i18n-driver-json.mjs",
+    "licenses": "node tools/licenses.mjs"
   },
   "author": "Unfolded Circle",
   "license": "MPL-2.0",

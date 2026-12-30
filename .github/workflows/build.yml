@@ -83,13 +83,21 @@ jobs:
 
       - name: Build
         run: |
-          npm install
+          npm ci
           npm run build
 
+      # Optional packages are not required: this is only TypeScript, an optional peer dependency of i18next.
+      # The same packages must be used in tools/licenses.mjs.
       - name: Get production modules
-        run: |
-          rm -Rf node_modules
-          npm install --production
+        run: npm ci --omit=dev --omit=optional
+
+      - name: Verify third-party licenses for release build
+        if: contains(github.ref, 'tags/v') || startsWith(github.head_ref, 'release/')
+        run: npm run licenses -- --check
+
+      # The licenses in the repository are updated for a release, development builds might use newer packages.
+      - name: Update third-party licenses
+        run: npm run licenses
 
       - name: Add version
         run: |
@@ -110,13 +118,12 @@ jobs:
       - name: Create custom intg archive
         shell: bash
         run: |
-          mv dist artifacts/
-          mv artifacts/dist/src artifacts/bin
+          mv dist/src artifacts/bin
           mv artifacts/bin/index.js artifacts/bin/driver.js
           cp -r assets artifacts/bin/
           cp package.json artifacts/bin/
           mv node_modules artifacts/bin/
-          cp driver.json artifacts/
+          cp LICENSE THIRD_PARTY_LICENSES.md artifacts/
           # patch metadata to not conflict with pre-installed driver
           jq '.driver_id = "uc_roon_driver_custom" | .name.en = "Roon custom"' driver.json > artifacts/driver.json
           echo "ARTIFACT_NAME=uc-intg-${{ env.INTG_NAME }}-${{ env.VERSION }}" >> $GITHUB_ENV
