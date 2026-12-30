@@ -6,7 +6,7 @@ import globals from "globals";
 
 export default tseslint.config(
   {
-    ignores: ["dist/**/*", "node_modules/**/*", "package-lock.json"]
+    ignores: ["dist/**/*", "node_modules/**/*", "package-lock.json", ".claude/worktrees/**/*"]
   },
   ...neostandard({
     semi: true,

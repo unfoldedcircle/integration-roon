@@ -4,3 +4,4 @@ build
 **/*.config.ts
 package-lock.json
 THIRD_PARTY_LICENSES.md
+.claude/worktrees
